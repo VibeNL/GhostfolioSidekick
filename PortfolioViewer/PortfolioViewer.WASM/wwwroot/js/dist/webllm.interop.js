@@ -32,6 +32,13 @@ export class WebLLMInterop {
             this.engine = yield webllm.CreateMLCEngine(selectedModels, { initProgressCallback: this.initProgressCallback });
         });
     }
+    // Stop GPU generation (e.g. user cancelled) so the device is freed immediately
+    interrupt() {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            yield (_a = this.engine) === null || _a === void 0 ? void 0 : _a.interruptGenerate();
+        });
+    }
     // Stream completion
     completeStream(messages, modelId) {
         return __awaiter(this, void 0, void 0, function* () {
@@ -83,6 +90,11 @@ const webLLMInteropInstance = new WebLLMInterop();
 export function initializeWebLLM(selectedModels, dotnet) {
     return __awaiter(this, void 0, void 0, function* () {
         yield webLLMInteropInstance.initialize(selectedModels, dotnet);
+    });
+}
+export function interruptWebLLM() {
+    return __awaiter(this, void 0, void 0, function* () {
+        yield webLLMInteropInstance.interrupt();
     });
 }
 export function completeStreamWebLLM(messages, modelId) {

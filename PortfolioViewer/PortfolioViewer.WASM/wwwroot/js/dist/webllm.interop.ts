@@ -38,6 +38,11 @@ export class WebLLMInterop {
 		);
 	}
 
+	// Stop GPU generation (e.g. user cancelled) so the device is freed immediately
+	public async interrupt(): Promise<void> {
+		await this.engine?.interruptGenerate();
+	}
+
 	// Stream completion
 	public async completeStream(messages: Message[], modelId: string): Promise<void> {
 		if (!this.engine) {
@@ -75,6 +80,10 @@ const webLLMInteropInstance = new WebLLMInterop();
 // Export the functions
 export async function initializeWebLLM(selectedModels: string[], dotnet: DotNetInstance): Promise<void> {
 	await webLLMInteropInstance.initialize(selectedModels, dotnet);
+}
+
+export async function interruptWebLLM(): Promise<void> {
+	await webLLMInteropInstance.interrupt();
 }
 
 export async function completeStreamWebLLM(

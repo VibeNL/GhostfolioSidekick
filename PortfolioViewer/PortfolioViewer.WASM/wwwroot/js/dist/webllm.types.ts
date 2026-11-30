@@ -1,5 +1,6 @@
 ﻿declare module "https://esm.run/@mlc-ai/web-llm" {
     export interface MLCEngine {
+        interruptGenerate(): Promise<void>;
         chat: {
             completions: {
                 create(options: ChatCompletionRequest): AsyncGenerator<ChatCompletionChunk>;

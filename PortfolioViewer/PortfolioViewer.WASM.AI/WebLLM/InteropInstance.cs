@@ -56,6 +56,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 				{
 					return new Message("system", chatMessage.Text);
 				}
+				else if (chatMessage.Role == ChatRole.Tool)
+				{
+					// Tool calling is prompt-based, so tool results are fed back as plain user text.
+					return new Message("user", chatMessage.Text);
+				}
 				else
 				{
 					throw new NotSupportedException($"Chat role {chatMessage.Role} is not supported.");

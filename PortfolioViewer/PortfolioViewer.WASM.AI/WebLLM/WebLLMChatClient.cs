@@ -192,7 +192,9 @@ Format function calls like this:
 			{
 				try
 				{
-					await (await GetModule()).InvokeVoidAsync(
+					var jsModule = await GetModule();
+					await using var registration = cancellationToken.Register(() => _ = InterruptAsync(jsModule));
+					await jsModule.InvokeVoidAsync(
 						"completeStreamWebLLM",
 						InteropInstance.ConvertMessage(convertedMessages),
 						model,
@@ -206,6 +208,18 @@ Format function calls like this:
 					throw;
 				}
 			}, cancellationToken);
+		}
+
+		private async Task InterruptAsync(IJSObjectReference jsModule)
+		{
+			try
+			{
+				await jsModule.InvokeVoidAsync("interruptWebLLM");
+			}
+			catch (Exception ex)
+			{
+				logger.LogWarning(ex, "Failed to interrupt WebLLM generation");
+			}
 		}
 
 		private async IAsyncEnumerable<ChatResponseUpdate> ProcessStreamingResponseAsync(
