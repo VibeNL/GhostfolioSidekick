@@ -40,8 +40,8 @@ export class WebLLMInterop {
         });
     }
     // Stream completion
-    completeStream(messages, modelId) {
-        return __awaiter(this, void 0, void 0, function* () {
+    completeStream(messages_1, modelId_1) {
+        return __awaiter(this, arguments, void 0, function* (messages, modelId, enableThinking = false) {
             var _a, e_1, _b, _c;
             var _d;
             if (!this.engine) {
@@ -58,7 +58,7 @@ export class WebLLMInterop {
                     stream: true, // Enable streaming
                     stream_options: { include_usage: true },
                     extra_body: {
-                        enable_thinking: true, // always include thinking in the response
+                        enable_thinking: enableThinking,
                     },
                 });
                 try {
@@ -97,9 +97,9 @@ export function interruptWebLLM() {
         yield webLLMInteropInstance.interrupt();
     });
 }
-export function completeStreamWebLLM(messages, modelId) {
-    return __awaiter(this, void 0, void 0, function* () {
-        yield webLLMInteropInstance.completeStream(messages, modelId);
+export function completeStreamWebLLM(messages_1, modelId_1) {
+    return __awaiter(this, arguments, void 0, function* (messages, modelId, enableThinking = false) {
+        yield webLLMInteropInstance.completeStream(messages, modelId, enableThinking);
     });
 }
 //# sourceMappingURL=webllm.interop.js.map

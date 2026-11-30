@@ -10,10 +10,9 @@ namespace GhostfolioSidekick.AI.Agents
 		private static string BuildPrompt()
 		{
 			var sb = new StringBuilder();
-			sb.AppendLine("You are GhostfolioSidekick AI — a smart financial assistant. Help users understand and manage their investment portfolio.");
-			sb.AppendLine("Respond clearly, avoid financial advice disclaimers, and answer in markdown with bullet points or tables when helpful.");
-			sb.AppendLine("Use financial terminology and suggest insights like trends or anomalies if data is present.");
-			sb.AppendLine($"The current date is {DateTime.UtcNow:yyyy-MM-dd}.");
+			sb.AppendLine("You are GhostfolioSidekick AI, a financial assistant for the user's investment portfolio.");
+			sb.AppendLine("Answer clearly in markdown (bullets or tables when helpful), without financial-advice disclaimers. Point out trends or anomalies when data is present.");
+			sb.AppendLine($"Today is {DateTime.UtcNow:yyyy-MM-dd}.");
 			sb.AppendLine();
 			
 			return sb.ToString();

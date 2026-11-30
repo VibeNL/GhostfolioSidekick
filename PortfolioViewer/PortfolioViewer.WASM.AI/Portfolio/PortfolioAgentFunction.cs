@@ -17,10 +17,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.Portfolio
 		private const int DefaultTopHoldings = 10;
 		private const int MaxDetailHoldings = 20;
 
-		[Description("Returns the top holdings by value (default top 10, max 20). Use symbol_filter to look up a specific holding by name or ticker. For a full portfolio overview use get_portfolio_summary first.")]
+		[Description("Top holdings by value, or look up one holding by name/ticker.")]
 		public async Task<string> GetHoldings(
-			[Description("Optional symbol or name filter (e.g. 'AAPL' or 'Apple'). Leave empty to get the top holdings by value.")] string? symbolFilter = null,
-			[Description("How many holdings to return when no filter is set. Default 10, max 20.")] int count = DefaultTopHoldings)
+			[Description("Optional symbol or name filter, e.g. 'AAPL'")] string? symbolFilter = null,
+			[Description("Number of holdings without a filter (default 10, max 20)")] int count = DefaultTopHoldings)
 		{
 			count = Math.Clamp(count, 1, MaxDetailHoldings);
 
@@ -60,7 +60,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.Portfolio
 			return FormatHoldings(top, $"Top {top.Count} holdings by value{suffix}");
 		}
 
-		[Description("Returns the current total portfolio value, total invested, total gain/loss, gain/loss percentage, number of positions, top 5 winners and top 5 losers.")]
+		[Description("Portfolio overview: total value, gain/loss, positions, top 5 winners and losers.")]
 		public async Task<string> GetPortfolioSummary()
 		{
 			await using var scope = scopeFactory.CreateAsyncScope();
@@ -102,7 +102,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.Portfolio
 			return sb.ToString();
 		}
 
-		[Description("Returns upcoming dividend payments. Shows the next 10 by ex-date. Results include company, ex-date, payment date, expected amount and whether the dividend is predicted or confirmed.")]
+		[Description("Next 10 upcoming dividends: company, ex-date, payment date, amount.")]
 		public async Task<string> GetUpcomingDividends()
 		{
 			await using var scope = scopeFactory.CreateAsyncScope();
@@ -131,10 +131,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.Portfolio
 			return sb.ToString();
 		}
 
-		[Description("Returns portfolio performance for a date range. Provides start/end value, % change, and quarterly snapshots. Dates must be yyyy-MM-dd. Defaults to the last 12 months.")]
+		[Description("Portfolio performance over a date range: start/end value, % change, quarterly snapshots.")]
 		public async Task<string> GetPortfolioPerformance(
-			[Description("Start date yyyy-MM-dd. Defaults to one year ago.")] string? startDate = null,
-			[Description("End date yyyy-MM-dd. Defaults to today.")] string? endDate = null)
+			[Description("Start date yyyy-MM-dd (default one year ago)")] string? startDate = null,
+			[Description("End date yyyy-MM-dd (default today)")] string? endDate = null)
 		{
 			var start = ParseDateOrDefault(startDate, DateOnly.FromDateTime(DateTime.UtcNow.AddYears(-1)));
 			var end = ParseDateOrDefault(endDate, DateOnly.FromDateTime(DateTime.UtcNow));

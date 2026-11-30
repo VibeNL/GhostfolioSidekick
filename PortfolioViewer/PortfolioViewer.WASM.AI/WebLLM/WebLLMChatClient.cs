@@ -24,29 +24,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
 		private const string SystemPromptWithFunctions = """
-You are an AI assistant that can answer questions or call functions to get specific information.
-
-You have access to the following functions:
-
+You can call functions to get data. Available functions (name, description, JSON-schema parameters):
 [FUNCTIONS]
-
-If a user asks something that can be answered with a function, use a tool_calls array with per function an id, name and valid JSON arguments. If not, answer normally.
-Do not respond with any other text than the tool_calls array when answering with a function.
-
-IMPORTANT: Make sure the "arguments" value is a JSON-encoded STRING, not a JSON object directly. 
-Use the format: "arguments": "{\"parameter1\": \"value\", \"parameter2\": true}"
-
-Format function calls like this:
-{ "tool_calls": [
-    {
-        "id": "call_abc123",
-        "type": "function",
-        "function": {
-            "name": "MyFunction",
-            "arguments": "{\"parameter1\": \"It is going up\",\"parameter2\": \"true\"}"
-        }
-    }
-] }
+If a function is needed, reply with ONLY this JSON (one entry per call; "arguments" is a JSON-encoded STRING):
+{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"<name>","arguments":"{\"param\":\"value\"}"}}]}
+Otherwise answer normally.
 """;
 
 		public async Task<ChatResponse> GetResponseAsync(
@@ -80,7 +62,9 @@ Format function calls like this:
 				yield break;
 			}
 
-			var startTask = StartStreamingAsync(convertedMessages, cancellationToken);
+			// Thinking tokens are expensive on-device: skip them when the model only has to emit a tool-call JSON.
+			var enableThinking = ChatMode == ChatMode.ChatWithThinking && !HasTools(options);
+			var startTask = StartStreamingAsync(convertedMessages, enableThinking, cancellationToken);
 
 			try
 			{
@@ -216,7 +200,7 @@ Format function calls like this:
 			return functionDefinitions.ToString();
 		}
 
-		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, CancellationToken cancellationToken)
+		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, bool enableThinking, CancellationToken cancellationToken)
 		{
 			var model = modelIds[ChatMode];
 			return Task.Run(async () =>
@@ -229,7 +213,7 @@ Format function calls like this:
 						"completeStreamWebLLM",
 						InteropInstance.ConvertMessage(convertedMessages),
 						model,
-						ChatMode == ChatMode.ChatWithThinking,
+						enableThinking,
 						null
 					);
 				}

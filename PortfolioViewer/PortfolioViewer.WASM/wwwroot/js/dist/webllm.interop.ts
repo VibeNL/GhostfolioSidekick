@@ -44,7 +44,7 @@ export class WebLLMInterop {
 	}
 
 	// Stream completion
-	public async completeStream(messages: Message[], modelId: string): Promise<void> {
+	public async completeStream(messages: Message[], modelId: string, enableThinking: boolean = false): Promise<void> {
 		if (!this.engine) {
 			throw new Error("Engine is not initialized.");
 		}
@@ -60,7 +60,7 @@ export class WebLLMInterop {
 				stream: true, // Enable streaming
 				stream_options: { include_usage: true },
 				extra_body: {
-					enable_thinking: true, // always include thinking in the response
+					enable_thinking: enableThinking,
 				},
 			});
 
@@ -88,7 +88,8 @@ export async function interruptWebLLM(): Promise<void> {
 
 export async function completeStreamWebLLM(
 	messages: Message[],
-	modelId: string
+	modelId: string,
+	enableThinking: boolean = false
 ): Promise<void> {
-	await webLLMInteropInstance.completeStream(messages, modelId);
+	await webLLMInteropInstance.completeStream(messages, modelId, enableThinking);
 }
