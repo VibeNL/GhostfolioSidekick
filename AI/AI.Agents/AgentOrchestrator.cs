@@ -9,7 +9,9 @@ namespace GhostfolioSidekick.AI.Agents
 	[ExcludeFromCodeCoverage]
 	public class AgentOrchestrator
 	{
-		private readonly ChatClientAgent mainAgent;
+		private ChatClientAgent mainAgent;
+		private DateOnly agentDate = DateOnly.FromDateTime(DateTime.UtcNow);
+		private readonly List<AITool> allTools;
 		private readonly AgentLogger logger;
 		private readonly ICustomChatClient chatClient;
 		private AgentSession? session;
@@ -20,7 +22,7 @@ namespace GhostfolioSidekick.AI.Agents
 
 			var toolProviders = (serviceProvider.GetService(typeof(IEnumerable<IAgentToolProvider>)) as IEnumerable<IAgentToolProvider>)
 				?.ToList() ?? [];
-			var allTools = new List<AITool>();
+			allTools = [];
 
 			foreach (var provider in toolProviders)
 			{
@@ -110,6 +112,14 @@ namespace GhostfolioSidekick.AI.Agents
 		public async IAsyncEnumerable<AgentResponseUpdate> AskQuestion(string input)
 		{
 			logger.StartAgent(mainAgent.Name ?? "<????>");
+
+			// The system prompt embeds today's date; rebuild the agent (the session is kept) when a chat spans midnight.
+			var today = DateOnly.FromDateTime(DateTime.UtcNow);
+			if (today != agentDate)
+			{
+				mainAgent = GhostfolioSidekick.Create(chatClient, allTools);
+				agentDate = today;
+			}
 
 			if (session == null)
 			{
