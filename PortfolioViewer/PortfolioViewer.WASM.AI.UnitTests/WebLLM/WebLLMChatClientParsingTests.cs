@@ -409,6 +409,37 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			updates.Should().NotBeEmpty();
 		}
 
+		[Fact]
+		public async Task GetStreamingResponseAsync_WithMalformedToolCall_RetriesOnceWithJsonOnly()
+		{
+			var calls = new List<object?[]>();
+			_mockModule
+				.Setup(m => m.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>("completeStreamWebLLM", It.IsAny<object[]>()))
+				.Callback<string, object[]>((_, args) =>
+				{
+					calls.Add(args);
+					EnqueueTextChunk(calls.Count == 1
+						? """{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"some_tool","arguments":"{\"p\":"""
+						: """{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"some_tool","arguments":"{}"}}]}""");
+					EnqueueStreamComplete();
+				})
+				.ReturnsAsync(default(Microsoft.JSInterop.Infrastructure.IJSVoidResult)!);
+
+			var tool = AIFunctionFactory.Create((string p) => Task.FromResult("result"), "some_tool");
+			var options = new ChatOptions { Tools = [tool] };
+
+			var updates = new List<ChatResponseUpdate>();
+			await foreach (var u in _client.GetStreamingResponseAsync([new(ChatRole.User, "Hi")], options, TestContext.Current.CancellationToken))
+			{
+				updates.Add(u);
+			}
+
+			calls.Should().HaveCount(2);
+			calls[0][3].Should().Be(false);
+			calls[1][3].Should().Be(true);
+			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().ContainSingle(c => c.Name == "some_tool");
+		}
+
 		// ── AssistantMessage-as-User fix ───────────────────────────────────────────
 
 		[Fact]

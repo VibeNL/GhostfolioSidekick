@@ -45,7 +45,7 @@ export class WebLLMInterop {
     }
     // Stream completion
     completeStream(messages_1, modelId_1) {
-        return __awaiter(this, arguments, void 0, function* (messages, modelId, enableThinking = false) {
+        return __awaiter(this, arguments, void 0, function* (messages, modelId, enableThinking = false, jsonOnly = false) {
             var _a, e_1, _b, _c;
             var _d;
             if (!this.engine) {
@@ -59,6 +59,7 @@ export class WebLLMInterop {
                     model: modelId,
                     tool_choice: "auto",
                     tools: undefined,
+                    response_format: jsonOnly ? { type: "json_object" } : undefined,
                     stream: true, // Enable streaming
                     stream_options: { include_usage: true },
                     extra_body: {
@@ -102,8 +103,8 @@ export function interruptWebLLM() {
     });
 }
 export function completeStreamWebLLM(messages_1, modelId_1) {
-    return __awaiter(this, arguments, void 0, function* (messages, modelId, enableThinking = false) {
-        yield webLLMInteropInstance.completeStream(messages, modelId, enableThinking);
+    return __awaiter(this, arguments, void 0, function* (messages, modelId, enableThinking = false, jsonOnly = false) {
+        yield webLLMInteropInstance.completeStream(messages, modelId, enableThinking, jsonOnly);
     });
 }
 //# sourceMappingURL=webllm.interop.js.map

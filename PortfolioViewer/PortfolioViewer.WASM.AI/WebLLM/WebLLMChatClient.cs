@@ -64,21 +64,47 @@ Otherwise answer normally.
 
 			// Thinking tokens are expensive on-device: skip them when the model only has to emit a tool-call JSON.
 			var enableThinking = ChatMode == ChatMode.ChatWithThinking && !HasTools(options);
-			var startTask = StartStreamingAsync(convertedMessages, enableThinking, cancellationToken);
 
-			try
+			// A malformed tool-call JSON is retried once, with a correction hint and the JS side constrained to JSON output.
+			for (var attempt = 0; attempt <= 1; attempt++)
 			{
-				await foreach (var update in ProcessStreamingResponseAsync(options, startTask, cancellationToken))
+				var retry = attempt == 1;
+				var state = new StreamState { AllowRetry = !retry };
+				var attemptMessages = retry
+					? [.. convertedMessages, new ChatMessage(ChatRole.User, RetryHint)]
+					: convertedMessages;
+				var startTask = StartStreamingAsync(attemptMessages, enableThinking, retry, cancellationToken);
+
+				try
 				{
-					yield return update;
+					await foreach (var update in ProcessStreamingResponseAsync(options, startTask, state, cancellationToken))
+					{
+						yield return update;
+					}
 				}
-			}
-			finally
-			{
-				// Drop chunks left behind by a cancelled/failed stream (queue is shared between clones).
-				interopInstance.WebLLMCompletions.Clear();
+				finally
+				{
+					// Drop chunks left behind by a cancelled/failed stream (queue is shared between clones).
+					interopInstance.WebLLMCompletions.Clear();
+				}
+
+				if (!state.Malformed)
+				{
+					yield break;
+				}
+
+				logger.LogWarning("Model produced a malformed tool call; retrying once with JSON-constrained output");
 			}
 		}
+
+		private sealed class StreamState
+		{
+			public bool AllowRetry { get; init; }
+
+			public bool Malformed { get; set; }
+		}
+
+		private const string RetryHint = "Your previous reply was not valid JSON. Reply again with ONLY the JSON object {\"tool_calls\":[...]} in the exact format specified.";
 
 		private void ValidateInteropInstance()
 		{
@@ -200,7 +226,7 @@ Otherwise answer normally.
 			return functionDefinitions.ToString();
 		}
 
-		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, bool enableThinking, CancellationToken cancellationToken)
+		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, bool enableThinking, bool jsonOnly, CancellationToken cancellationToken)
 		{
 			var model = modelIds[ChatMode];
 			return Task.Run(async () =>
@@ -214,7 +240,7 @@ Otherwise answer normally.
 						InteropInstance.ConvertMessage(convertedMessages),
 						model,
 						enableThinking,
-						null
+						jsonOnly
 					);
 				}
 				catch (Exception ex)
@@ -240,6 +266,7 @@ Otherwise answer normally.
 		private async IAsyncEnumerable<ChatResponseUpdate> ProcessStreamingResponseAsync(
 			ChatOptions? options,
 			Task startTask,
+			StreamState state,
 			[EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			var totalTextBuilder = new StringBuilder();
@@ -261,7 +288,7 @@ Otherwise answer normally.
 
 				if (response.IsStreamComplete)
 				{
-					foreach (var finalUpdate in HandleStreamComplete(options, totalTextBuilder))
+					foreach (var finalUpdate in HandleStreamComplete(options, totalTextBuilder, state))
 					{
 						yield return finalUpdate;
 					}
@@ -288,7 +315,7 @@ Otherwise answer normally.
 				: null;
 		}
 
-		private IEnumerable<ChatResponseUpdate> HandleStreamComplete(ChatOptions? options, StringBuilder totalTextBuilder)
+		private IEnumerable<ChatResponseUpdate> 		HandleStreamComplete(ChatOptions? options, StringBuilder totalTextBuilder, StreamState state)
 		{
 			if (!HasTools(options) || totalTextBuilder.Length == 0)
 			{
@@ -298,6 +325,12 @@ Otherwise answer normally.
 			var totalText = totalTextBuilder.ToString();
 			if (!TryParseToolCalls(totalText, out var toolCalls))
 			{
+				if (state.AllowRetry && LooksLikeToolCall(totalText))
+				{
+					state.Malformed = true;
+					yield break;
+				}
+
 				// Model responded with prose instead of a tool call — emit as-is
 				yield return new ChatResponseUpdate(ChatRole.Assistant, ChatMessageContentHelper.ToDisplayText(totalText).Trim());
 				yield break;
@@ -314,6 +347,15 @@ Otherwise answer normally.
 
 			yield return new ChatResponseUpdate(ChatRole.Assistant, normalized);
 		}
+
+		private static bool LooksLikeToolCall(string text)
+		{
+			var visible = ThinkTagRegex.Replace(text, string.Empty);
+			return visible.Contains("tool_calls", StringComparison.Ordinal) && !EmptyToolCallsRegex.IsMatch(visible);
+		}
+
+		// An explicit empty list is a valid "no tool needed" reply, not a malformed call.
+		private static readonly Regex EmptyToolCallsRegex = new("\"tool_calls\"\\s*:\\s*\\[\\s*\\]", RegexOptions.Compiled);
 
 		private static string? ExtractContentFromResponse(WebLLMCompletion response)
 		{

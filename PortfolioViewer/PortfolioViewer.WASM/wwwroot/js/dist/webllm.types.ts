@@ -39,6 +39,7 @@
         stream_options: { include_usage: boolean };
         tool_choice?: string;
         tools?: Array<ChatCompletionTool>;
+        response_format?: { type: "json_object" };
         extra_body?: {
             enable_thinking?: boolean;
         };
