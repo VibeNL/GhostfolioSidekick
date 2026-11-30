@@ -15,7 +15,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 		private InteropInstance interopInstance = new();
 
 		private IJSObjectReference? module;
-		private static readonly JsonSerializerOptions options = new() { WriteIndented = true };
+		private static readonly JsonSerializerOptions options = new() { WriteIndented = false };
+
+		// Cap tool output fed back to the model so small context windows (mobile) are not blown.
+		public const int MaxToolOutputChars = 6000;
+		public const int MaxHistoryMessages = 12;
 
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
@@ -75,11 +79,19 @@ Format function calls like this:
 				yield break;
 			}
 
-			StartStreamingAsync(convertedMessages, cancellationToken);
+			var startTask = StartStreamingAsync(convertedMessages, cancellationToken);
 
-			await foreach (var update in ProcessStreamingResponseAsync(messages, options, cancellationToken))
+			try
 			{
-				yield return update;
+				await foreach (var update in ProcessStreamingResponseAsync(messages, options, startTask, cancellationToken))
+				{
+					yield return update;
+				}
+			}
+			finally
+			{
+				// Drop chunks left behind by a cancelled/failed stream (queue is shared between clones).
+				interopInstance.WebLLMCompletions.Clear();
 			}
 		}
 
@@ -98,7 +110,7 @@ Format function calls like this:
 
 		private static List<ChatMessage> PrepareMessages(IEnumerable<ChatMessage> messages, ChatOptions? options)
 		{
-			var list = messages.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList();
+			var list = TrimHistory(messages.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList());
 			var convertedMessages = list
 				.Select((x, i) => i == list.Count - 1 ? Fix(x) : x)
 				.Select(RemoveThink)
@@ -116,6 +128,26 @@ Format function calls like this:
 			}
 
 			return convertedMessages;
+		}
+
+		// Only the prompt is trimmed (the stored session history is untouched) so small context windows survive long chats.
+		public static List<ChatMessage> TrimHistory(List<ChatMessage> list)
+		{
+			var system = list.Where(m => m.Role == ChatRole.System).ToList();
+			var rest = list.Where(m => m.Role != ChatRole.System).ToList();
+			if (rest.Count <= MaxHistoryMessages)
+			{
+				return list;
+			}
+
+			var window = rest.Skip(rest.Count - MaxHistoryMessages).ToList();
+			var firstUser = window.FindIndex(m => m.Role == ChatRole.User);
+			if (firstUser > 0)
+			{
+				window = window.Skip(firstUser).ToList();
+			}
+
+			return [.. system, .. window];
 		}
 
 		private static bool ShouldAddFunctionPrompt(ChatOptions? options)
@@ -153,10 +185,10 @@ Format function calls like this:
 			return functionDefinitions.ToString();
 		}
 
-		private void StartStreamingAsync(List<ChatMessage> convertedMessages, CancellationToken cancellationToken)
+		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, CancellationToken cancellationToken)
 		{
 			var model = modelIds[ChatMode];
-			_ = Task.Run(async () =>
+			return Task.Run(async () =>
 			{
 				try
 				{
@@ -171,6 +203,7 @@ Format function calls like this:
 				catch (Exception ex)
 				{
 					logger.LogError(ex, "Failed to start WebLLM streaming completion");
+					throw;
 				}
 			}, cancellationToken);
 		}
@@ -178,6 +211,7 @@ Format function calls like this:
 		private async IAsyncEnumerable<ChatResponseUpdate> ProcessStreamingResponseAsync(
 			IEnumerable<ChatMessage> originalMessages,
 			ChatOptions? options,
+			Task startTask,
 			[EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			var totalTextBuilder = new StringBuilder();
@@ -187,7 +221,13 @@ Format function calls like this:
 				var response = TryDequeueResponse();
 				if (response == null)
 				{
-					await Task.Delay(1, cancellationToken);
+					// Fail fast instead of spinning forever when the JS side failed to start (e.g. out of GPU memory).
+					if (startTask.IsFaulted)
+					{
+						await startTask;
+					}
+
+					await Task.Delay(10, cancellationToken);
 					continue;
 				}
 
@@ -524,14 +564,21 @@ Format function calls like this:
 				var aiArgs = arguments != null ? new AIFunctionArguments(arguments) : null;
 				var result = await tool.InvokeAsync(aiArgs);
 				var output = result?.ToString() ?? "[Function returned null]";
-				logger.LogInformation("Tool '{ToolName}' executed with output: {Output}", name, output);
-				return output;
+				logger.LogInformation("Tool '{ToolName}' executed with {Length} chars of output", name, output.Length);
+				return TruncateToolOutput(output);
 			}
 			catch (Exception ex)
 			{
 				logger.LogError(ex, "Error executing tool '{ToolName}' with arguments: {Arguments}", name, JsonSerializer.Serialize(arguments));
 				return $"Error executing tool '{name}': {ex.Message}";
 			}
+		}
+
+		public static string TruncateToolOutput(string output)
+		{
+			return output.Length <= MaxToolOutputChars
+				? output
+				: output[..MaxToolOutputChars] + "\n[output truncated]";
 		}
 
 		public void Dispose()
