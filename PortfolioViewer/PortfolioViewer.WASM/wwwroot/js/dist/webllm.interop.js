@@ -28,6 +28,10 @@ export class WebLLMInterop {
     // Initialize the engine
     initialize(selectedModels, dotnet) {
         return __awaiter(this, void 0, void 0, function* () {
+            // Fail early with a clear message instead of crashing on devices without WebGPU.
+            if (!navigator.gpu || !(yield navigator.gpu.requestAdapter())) {
+                throw new Error("WebGPU is not available on this device/browser; the local AI model cannot run.");
+            }
             this.dotnetInstance = dotnet; // Store the .NET instance
             this.engine = yield webllm.CreateMLCEngine(selectedModels, { initProgressCallback: this.initProgressCallback });
         });

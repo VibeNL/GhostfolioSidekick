@@ -31,6 +31,10 @@ export class WebLLMInterop {
 
 	// Initialize the engine
 	public async initialize(selectedModels: string[], dotnet: DotNetInstance): Promise<void> {
+		// Fail early with a clear message instead of crashing on devices without WebGPU.
+		if (!(navigator as any).gpu || !(await (navigator as any).gpu.requestAdapter())) {
+			throw new Error("WebGPU is not available on this device/browser; the local AI model cannot run.");
+		}
 		this.dotnetInstance = dotnet; // Store the .NET instance
 		this.engine = await webllm.CreateMLCEngine(
 			selectedModels,

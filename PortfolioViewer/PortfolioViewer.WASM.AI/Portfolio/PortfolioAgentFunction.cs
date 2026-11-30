@@ -179,17 +179,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.Portfolio
 		{
 			var sb = new StringBuilder();
 			sb.AppendLine($"{header}:");
-			sb.AppendLine("| Name | Symbol | Value | Qty | G/L% | Weight | Sector |");
-			sb.AppendLine("| --- | --- | ---: | ---: | ---: | ---: | --- |");
+			sb.AppendLine("Name|Symbol|Value|Qty|G/L%|Weight%|Sector");
 
 			foreach (var h in holdings)
 			{
-				var name = h.Name.Replace("|", "\\|", StringComparison.Ordinal);
-				var symbol = (h.Symbols.FirstOrDefault() ?? "-").Replace("|", "\\|", StringComparison.Ordinal);
+				var name = h.Name.Replace("|", "/", StringComparison.Ordinal);
+				var symbol = (h.Symbols.FirstOrDefault() ?? "-").Replace("|", "/", StringComparison.Ordinal);
 				var sector = string.IsNullOrWhiteSpace(h.Sector)
 					? "-"
-					: h.Sector.Replace("|", "\\|", StringComparison.Ordinal);
-				sb.AppendLine($"| {name} | {symbol} | {h.CurrentValue.Amount:N0} | {h.Quantity:N2} | {h.GainLossPercentage:N1}% | {h.Weight:N1}% | {sector} |");
+					: h.Sector.Replace("|", "/", StringComparison.Ordinal);
+				sb.AppendLine($"{name}|{symbol}|{h.CurrentValue.Amount:N0}|{h.Quantity:N2}|{h.GainLossPercentage:N1}|{h.Weight:N1}|{sector}");
 			}
 
 			return sb.ToString();
