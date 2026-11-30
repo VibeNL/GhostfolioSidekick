@@ -85,6 +85,8 @@ export class WebLLMInterop {
             }
             catch (error) {
                 console.error("Error during streaming completion:", error);
+                // Surface the failure to .NET: otherwise the C# side waits forever for a stream that will never complete.
+                throw error;
             }
         });
     }

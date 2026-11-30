@@ -48,7 +48,7 @@ export class WebLLMInterop {
 	}
 
 	// Stream completion
-	public async completeStream(messages: Message[], 	modelId: string, enableThinking: boolean = false, jsonOnly: boolean = false): Promise<void> {
+	public async completeStream(messages: Message[], modelId: string, enableThinking: boolean = false, jsonOnly: boolean = false): Promise<void> {
 		if (!this.engine) {
 			throw new Error("Engine is not initialized.");
 		}
@@ -75,6 +75,8 @@ export class WebLLMInterop {
 			}
 		} catch (error) {
 			console.error("Error during streaming completion:", error);
+			// Surface the failure to .NET: otherwise the C# side waits forever for a stream that will never complete.
+			throw error;
 		}
 	}
 }
