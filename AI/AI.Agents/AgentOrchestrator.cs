@@ -59,13 +59,25 @@ namespace GhostfolioSidekick.AI.Agents
 			List<ChatMessage> cleanedChatHistory = [];
 			if (session.TryGetInMemoryChatHistory(out var chatHistory))
 			{
-				// Add toolcall messages as additional properties to the next message from the agent, so that they can be displayed in the UI.
-				List<ChatMessage> toolsCalls = [];
-				foreach (var message in chatHistory.Where(x => !string.IsNullOrWhiteSpace(x.Text)))
+				// Add toolcall names as additional properties to the next message from the agent, so that they can be displayed in the UI.
+				List<string> toolsCalls = [];
+				foreach (var message in chatHistory)
 				{
+					var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.Name).ToList();
+					if (calls.Count != 0)
+					{
+						toolsCalls.AddRange(calls);
+						continue;
+					}
+
+					if (string.IsNullOrWhiteSpace(message.Text))
+					{
+						continue;
+					}
+
 					if (message.Role == ChatRole.Tool)
 					{
-						toolsCalls.Add(message);
+						toolsCalls.Add(message.Text);
 					}
 					else
 					{
@@ -83,7 +95,7 @@ namespace GhostfolioSidekick.AI.Agents
 
 						if (toolsCalls.Count != 0)
 						{
-							message.AdditionalProperties["tool_call"] = string.Join(", ", toolsCalls.Select(tc => tc.Text ?? string.Empty));
+							message.AdditionalProperties["tool_call"] = string.Join(", ", toolsCalls);
 							toolsCalls.Clear();
 						}
 

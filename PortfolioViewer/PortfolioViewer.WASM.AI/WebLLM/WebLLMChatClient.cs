@@ -54,15 +54,7 @@ Format function calls like this:
 			ChatOptions? options = null,
 			CancellationToken cancellationToken = default)
 		{
-			// Call GetStreamingResponseAsync
-			var msg = new StringBuilder();
-			await foreach (var response in GetStreamingResponseAsync(messages, options, cancellationToken))
-			{
-				msg.Append(response.Text);
-			}
-
-			// If no response was received, return an empty response
-			return new ChatResponse(new ChatMessage(ChatRole.Assistant, msg.ToString()));
+			return await GetStreamingResponseAsync(messages, options, cancellationToken).ToChatResponseAsync(cancellationToken);
 		}
 
 		public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -72,7 +64,16 @@ Format function calls like this:
 		{
 			ValidateInteropInstance();
 
-			var convertedMessages = PrepareMessages(messages, options);
+			var materialized = messages.ToList();
+
+			// The MAF function-invocation layer has just run the tools: let the model answer in prose without offering tools again.
+			if (EndsWithToolResults(materialized) && options?.Tools?.Count > 0)
+			{
+				options = options.Clone();
+				options.Tools = null;
+			}
+
+			var convertedMessages = PrepareMessages(materialized, options);
 			if (IsEmptyMessageList(convertedMessages))
 			{
 				yield return new ChatResponseUpdate(ChatRole.Assistant, string.Empty);
@@ -83,7 +84,7 @@ Format function calls like this:
 
 			try
 			{
-				await foreach (var update in ProcessStreamingResponseAsync(messages, options, startTask, cancellationToken))
+				await foreach (var update in ProcessStreamingResponseAsync(options, startTask, cancellationToken))
 				{
 					yield return update;
 				}
@@ -110,7 +111,7 @@ Format function calls like this:
 
 		private static List<ChatMessage> PrepareMessages(IEnumerable<ChatMessage> messages, ChatOptions? options)
 		{
-			var list = TrimHistory(messages.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList());
+			var list = TrimHistory(FlattenToolMessages(messages).Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList());
 			var convertedMessages = list
 				.Select((x, i) => i == list.Count - 1 ? Fix(x) : x)
 				.Select(RemoveThink)
@@ -128,6 +129,36 @@ Format function calls like this:
 			}
 
 			return convertedMessages;
+		}
+
+		private static bool IsToolExchange(ChatMessage message)
+		{
+			return message.Contents.Any(c => c is FunctionCallContent or FunctionResultContent);
+		}
+
+		private static bool EndsWithToolResults(List<ChatMessage> messages)
+		{
+			return messages.Count > 0 && messages[^1].Contents.Any(c => c is FunctionResultContent);
+		}
+
+		// Tool calling is prompt-based: only the current exchange's results are replayed (as one user message); older exchanges are dropped.
+		public static List<ChatMessage> FlattenToolMessages(IEnumerable<ChatMessage> messages)
+		{
+			var list = messages.ToList();
+			var lastPlain = list.FindLastIndex(m => !IsToolExchange(m));
+			var result = list.Take(lastPlain + 1).Where(m => !IsToolExchange(m)).ToList();
+
+			var results = list.Skip(lastPlain + 1)
+				.SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+				.Select(r => TruncateToolOutput(r.Result?.ToString() ?? "[Function returned null]"))
+				.ToList();
+
+			if (results.Count > 0)
+			{
+				result.Add(new ChatMessage(ChatRole.User, $"Here are the results from the data tools:\n\n{string.Join("\n\n", results)}\n\nPlease answer the original question using this data."));
+			}
+
+			return result;
 		}
 
 		// Only the prompt is trimmed (the stored session history is untouched) so small context windows survive long chats.
@@ -223,7 +254,6 @@ Format function calls like this:
 		}
 
 		private async IAsyncEnumerable<ChatResponseUpdate> ProcessStreamingResponseAsync(
-			IEnumerable<ChatMessage> originalMessages,
 			ChatOptions? options,
 			Task startTask,
 			[EnumeratorCancellation] CancellationToken cancellationToken)
@@ -247,7 +277,7 @@ Format function calls like this:
 
 				if (response.IsStreamComplete)
 				{
-					await foreach (var finalUpdate in HandleStreamComplete(originalMessages, options, totalTextBuilder, cancellationToken))
+					foreach (var finalUpdate in HandleStreamComplete(options, totalTextBuilder))
 					{
 						yield return finalUpdate;
 					}
@@ -274,11 +304,7 @@ Format function calls like this:
 				: null;
 		}
 
-		private async IAsyncEnumerable<ChatResponseUpdate> HandleStreamComplete(
-			IEnumerable<ChatMessage> originalMessages,
-			ChatOptions? options,
-			StringBuilder totalTextBuilder,
-			[EnumeratorCancellation] CancellationToken cancellationToken)
+		private IEnumerable<ChatResponseUpdate> HandleStreamComplete(ChatOptions? options, StringBuilder totalTextBuilder)
 		{
 			if (!HasTools(options) || totalTextBuilder.Length == 0)
 			{
@@ -293,28 +319,16 @@ Format function calls like this:
 				yield break;
 			}
 
-			// Execute every tool and collect results
-			var toolResults = new List<string>();
-			foreach (var toolCall in toolCalls)
-			{
-				var output = await CallToolAsync(options!, toolCall.Name, toolCall.Arguments);
-				toolResults.Add(output);
-			}
+			// Hand the calls to the MAF function-invocation layer, which runs the tools and calls us again with the results.
+			var tools = options!.Tools!.OfType<AIFunction>().ToList();
+			var normalized = toolCalls
+				.Select(c => new FunctionCallContent(
+					c.CallId,
+					tools.Find(t => t.Name.Equals(c.Name, StringComparison.OrdinalIgnoreCase))?.Name ?? c.Name,
+					c.Arguments))
+				.ToList<AIContent>();
 
-			// Build synthesis conversation:
-			// - original history (user question + prior assistant turns)
-			// - a single User message that contains all tool results, asking the model to synthesize
-			var combinedResults = string.Join("\n\n", toolResults);
-			var synthesisMessages = new List<ChatMessage>(originalMessages)
-			{
-				new ChatMessage(ChatRole.User, $"Here are the results from the data tools:\n\n{combinedResults}\n\nPlease answer the original question using this data."),
-			};
-
-			// Second LLM call — no tools, so the model produces a natural language response
-			await foreach (var update in GetStreamingResponseAsync(synthesisMessages, options: null, cancellationToken))
-			{
-				yield return update;
-			}
+			yield return new ChatResponseUpdate(ChatRole.Assistant, normalized);
 		}
 
 		private static string? ExtractContentFromResponse(WebLLMCompletion response)
@@ -560,32 +574,6 @@ Format function calls like this:
 				module = module,
 				ChatMode = ChatMode,
 			};
-		}
-
-		private async Task<string> CallToolAsync(ChatOptions options, string name, IDictionary<string, object?>? arguments)
-		{
-			var tool = options.Tools?.OfType<AIFunction>()
-				.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-			if (tool == null)
-			{
-				logger.LogWarning("Tool with name '{ToolName}' not found.", name);
-				return $"Tool '{name}' not found.";
-			}
-
-			try
-			{
-				var aiArgs = arguments != null ? new AIFunctionArguments(arguments) : null;
-				var result = await tool.InvokeAsync(aiArgs);
-				var output = result?.ToString() ?? "[Function returned null]";
-				logger.LogInformation("Tool '{ToolName}' executed with {Length} chars of output", name, output.Length);
-				return TruncateToolOutput(output);
-			}
-			catch (Exception ex)
-			{
-				logger.LogError(ex, "Error executing tool '{ToolName}' with arguments: {Arguments}", name, JsonSerializer.Serialize(arguments));
-				return $"Error executing tool '{name}': {ex.Message}";
-			}
 		}
 
 		public static string TruncateToolOutput(string output)

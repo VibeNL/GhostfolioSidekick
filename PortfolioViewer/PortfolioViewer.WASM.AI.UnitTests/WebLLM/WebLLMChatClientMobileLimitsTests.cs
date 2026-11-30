@@ -41,6 +41,23 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 		}
 
 		[Fact]
+		public void FlattenToolMessages_ReplaysOnlyCurrentResultsAsUserMessage()
+		{
+			var list = new List<ChatMessage>
+			{
+				new(ChatRole.User, "q"),
+				new(ChatRole.Assistant, [new FunctionCallContent("1", "Tool", new Dictionary<string, object?>())]),
+				new(ChatRole.Tool, [new FunctionResultContent("1", "data")]),
+			};
+
+			var result = WebLLMChatClient.FlattenToolMessages(list);
+
+			Assert.Equal(2, result.Count);
+			Assert.Equal(ChatRole.User, result[1].Role);
+			Assert.Contains("data", result[1].Text);
+		}
+
+		[Fact]
 		public void TrimHistory_ShortChat_IsUnchanged()
 		{
 			var list = new List<ChatMessage> { new(ChatRole.User, "q"), new(ChatRole.Assistant, "a") };
