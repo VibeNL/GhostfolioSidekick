@@ -5,6 +5,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Moq;
+using System.Diagnostics;
 using System.Reflection;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
@@ -438,6 +439,101 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			calls[0][3].Should().Be(false);
 			calls[1][3].Should().Be(true);
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().ContainSingle(c => c.Name == "some_tool");
+		}
+
+		// ── Tool-result follow-up (tools stripped for the prose answer) ─────────────
+
+		[Fact]
+		public async Task GetStreamingResponseAsync_WhenLastMessageIsToolResult_StripsToolsForProseAnswer()
+		{
+			var capturedArgs = new List<object?[]>();
+			// Enqueue inside the callback so the stream cannot complete before the start call is captured.
+			_mockModule
+				.Setup(m => m.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>("completeStreamWebLLM", It.IsAny<object[]>()))
+				.Callback<string, object[]>((_, args) =>
+				{
+					capturedArgs.Add(args);
+					EnqueueTextChunk("Final answer");
+					EnqueueStreamComplete();
+				})
+				.ReturnsAsync(default(Microsoft.JSInterop.Infrastructure.IJSVoidResult)!);
+
+			var tool = AIFunctionFactory.Create((string p) => Task.FromResult("result"), "some_tool");
+			var options = new ChatOptions { Tools = [tool] };
+			var messages = new List<ChatMessage>
+			{
+				new(ChatRole.User, "Original question"),
+				new(ChatRole.Tool, [new FunctionResultContent("call_1", "tool data")]),
+			};
+
+			var updates = new List<ChatResponseUpdate>();
+			await foreach (var u in _client.GetStreamingResponseAsync(messages, options, TestContext.Current.CancellationToken))
+			{
+				updates.Add(u);
+			}
+
+			options.Tools.Should().NotBeNull("because the original options must not be mutated");
+			capturedArgs.Should().ContainSingle();
+			var messagesJson = System.Text.Json.JsonSerializer.Serialize(capturedArgs[0][0]);
+			messagesJson.Should().NotContain("some_tool", "because tools are stripped once results are replayed");
+			messagesJson.Should().Contain("tool data");
+			updates.Select(u => u.Role).Should().OnlyContain(r => r == ChatRole.Assistant);
+		}
+
+		// ── Faulted start (JS side failed to begin streaming) ───────────────────────
+
+		[Fact]
+		public async Task GetResponseAsync_WhenStartFails_PropagatesException()
+		{
+			_mockModule
+				.Setup(m => m.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>("completeStreamWebLLM", It.IsAny<object[]>()))
+				.ThrowsAsync(new InvalidOperationException("GPU out of memory"));
+
+			var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+				await _client.GetResponseAsync([new(ChatRole.User, "Hi")], cancellationToken: TestContext.Current.CancellationToken));
+
+			ex.Message.Should().Be("GPU out of memory");
+		}
+
+		// ── Cancellation mid-stream interrupts the JS side ───────────────────────────
+
+		[Fact]
+		public async Task StartStreaming_WhenTokenCanceledMidStream_CallsInterruptWebLLM()
+		{
+			var started = false;
+			var pendingStream = new TaskCompletionSource<Microsoft.JSInterop.Infrastructure.IJSVoidResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+			_mockModule
+				.Setup(m => m.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>("completeStreamWebLLM", It.IsAny<object[]>()))
+				.Callback(() => started = true)
+				.Returns(new ValueTask<Microsoft.JSInterop.Infrastructure.IJSVoidResult>(pendingStream.Task));
+
+			var interrupted = false;
+			// The extension method InvokeVoidAsync resolves to the 2-arg interface call with an empty args array.
+			_mockModule
+				.Setup(m => m.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>("interruptWebLLM", It.IsAny<object[]>()))
+				.Callback(() => interrupted = true)
+				.ThrowsAsync(new InvalidOperationException("interrupt failed"));
+
+			var cts = new CancellationTokenSource();
+			var method = typeof(WebLLMChatClient).GetMethod("StartStreamingAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+			method.Invoke(_client, [new List<ChatMessage> { new(ChatRole.User, "Hi") }, false, false, cts.Token]);
+
+			var stopwatch = Stopwatch.StartNew();
+			while (!started && stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+			{
+				await Task.Delay(10, TestContext.Current.CancellationToken);
+			}
+			started.Should().BeTrue("because the JS stream should have been started");
+
+			cts.Cancel();
+
+			stopwatch.Restart();
+			while (!interrupted && stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+			{
+				await Task.Delay(10, TestContext.Current.CancellationToken);
+			}
+
+			interrupted.Should().BeTrue("because cancelling the token must interrupt the JS stream");
 		}
 
 		// ── AssistantMessage-as-User fix ───────────────────────────────────────────

@@ -2,6 +2,7 @@ using GhostfolioSidekick.AI.Common;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -350,12 +351,16 @@ Otherwise answer normally.
 
 		private static bool LooksLikeToolCall(string text)
 		{
-			var visible = ThinkTagRegex.Replace(text, string.Empty);
-			return visible.Contains("tool_calls", StringComparison.Ordinal) && !EmptyToolCallsRegex.IsMatch(visible);
+			// Static overloads are the only ones accepting a match timeout; ToString() returns the pattern.
+			var visible = Regex.Replace(text, ThinkTagRegex.ToString(), string.Empty, ThinkTagRegex.Options, RegexMatchTimeout);
+			return visible.Contains("tool_calls", StringComparison.Ordinal) && !Regex.IsMatch(visible, EmptyToolCallsPattern, RegexOptions.None, RegexMatchTimeout);
 		}
 
 		// An explicit empty list is a valid "no tool needed" reply, not a malformed call.
-		private static readonly Regex EmptyToolCallsRegex = new("\"tool_calls\"\\s*:\\s*\\[\\s*\\]", RegexOptions.Compiled);
+		private const string EmptyToolCallsPattern = "\"tool_calls\"\\s*:\\s*\\[\\s*\\]";
+
+		// Model output can be large; bound regex execution so a pathological payload cannot stall the stream.
+		private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromSeconds(1);
 
 		private static string? ExtractContentFromResponse(WebLLMCompletion response)
 		{

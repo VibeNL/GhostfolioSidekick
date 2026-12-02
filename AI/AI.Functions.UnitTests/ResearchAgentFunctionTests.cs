@@ -74,5 +74,23 @@ namespace GhostfolioSidekick.AI.Functions.UnitTests
 			// Assert
 			Assert.Contains("summary", result);
 		}
+
+		[Fact]
+		public async Task MultiStepResearch_SingleAspect_ReturnsEarlySummary()
+		{
+			// Arrange
+			var searchServiceMock = new Mock<IGoogleSearchService>();
+			searchServiceMock.Setup(s => s.SearchAsync(It.IsAny<string>()))
+				.ReturnsAsync(new List<WebResult> { new() { Content = "Result1" } });
+			var modelInfo = new ModelInfo { Name = "test-model", MaxTokens = 1000 };
+
+			var function = new ResearchAgentFunction(searchServiceMock.Object, new TestChatClient(), modelInfo, new Mock<AgentLogger>().Object);
+
+			// Act
+			var result = await function.MultiStepResearch("TestTopic", ["Aspect1"]);
+
+			// Assert: a single aspect skips the final synthesis step and returns its summary directly.
+			Assert.Equal("summary", result);
+		}
 	}
 }

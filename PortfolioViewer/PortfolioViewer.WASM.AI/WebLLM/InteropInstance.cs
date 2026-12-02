@@ -40,7 +40,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			WebLLMCompletions.Enqueue(response);
 		}
 
-		internal static IEnumerable<Message> ConvertMessage(IEnumerable<ChatMessage> chatMessages)
+		public static IEnumerable<Message> ConvertMessage(IEnumerable<ChatMessage> chatMessages)
 		{
 			return chatMessages.Select(chatMessage =>
 			{

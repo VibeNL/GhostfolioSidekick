@@ -64,5 +64,23 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 
 			Assert.Same(list, WebLLMChatClient.TrimHistory(list));
 		}
+
+		[Fact]
+		public void TrimHistory_WindowStartingMidExchange_SkipsToFirstUser()
+		{
+			var list = new List<ChatMessage> { new(ChatRole.System, "sys") };
+			list.Add(new ChatMessage(ChatRole.User, "q0"));
+			for (var i = 0; i < 6; i++)
+			{
+				list.Add(new ChatMessage(ChatRole.Assistant, $"a{i}"));
+				list.Add(new ChatMessage(ChatRole.User, $"q{i + 1}"));
+			}
+			var result = WebLLMChatClient.TrimHistory(list);
+
+			Assert.Equal(ChatRole.System, result[0].Role);
+			Assert.Equal("q1", result[1].Text);
+			Assert.Equal(12, result.Count);
+			Assert.Equal("q6", result[^1].Text);
+		}
 	}
 }
