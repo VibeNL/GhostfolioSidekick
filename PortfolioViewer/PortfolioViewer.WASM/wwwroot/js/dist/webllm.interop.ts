@@ -17,10 +17,26 @@ export interface InitProgressReport {
 	text: string;
 }
 
+// Error signatures that mean web-llm lost its WebGPU device and unloaded all models. Mobile browsers
+// reclaim the GPU context under memory pressure while a generation is in flight, which rejects any
+// pending token readback with a raw "mapAsync ... unmapped" DOMException instead of a clean error.
+const DEVICE_LOST_ERROR_PATTERNS = [
+	"unmapped before mapping was resolved", // staging buffer destroyed mid-mapAsync by web-llm's dispose chain
+	"device was lost",
+	"device has been lost",
+	"is not loaded",                        // engine already unloaded; the next request would fail the same way
+];
+
+function isDeviceLostError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return DEVICE_LOST_ERROR_PATTERNS.some(pattern => message.toLowerCase().includes(pattern));
+}
+
 // WebLLM Module
 export class WebLLMInterop {
 	private engine: webllm.MLCEngine | undefined;
 	private dotnetInstance: DotNetInstance | undefined;
+	private selectedModels: string[] = [];
 
 	constructor() { }
 
@@ -37,48 +53,95 @@ export class WebLLMInterop {
 			throw new Error("WebGPU is not available on this device/browser; the local AI model cannot run.");
 		}
 		this.dotnetInstance = dotnet; // Store the .NET instance
-		this.engine = await webllm.CreateMLCEngine(
-			selectedModels,
-			{ initProgressCallback: this.initProgressCallback }, // engineConfig
-		);
+		this.selectedModels = selectedModels;
+		await this.createEngine();
 	}
 
-	// Stop GPU generation (e.g. user cancelled) so the device is freed immediately
+	private async createEngine(): Promise<webllm.MLCEngine> {
+		const engine = await webllm.CreateMLCEngine(
+			this.selectedModels,
+			{ initProgressCallback: this.initProgressCallback }, // engineConfig
+		);
+		this.engine = engine;
+		return engine;
+	}
+
+	private async ensureEngine(): Promise<webllm.MLCEngine> {
+		if (this.engine) {
+			return this.engine;
+		}
+
+		if (this.selectedModels.length === 0) {
+			throw new Error("Engine is not initialized.");
+		}
+
+		// The engine can be missing after a failed initialization or a browser-initiated unload.
+		return await this.createEngine();
+	}
+
+	// Stop GPU generation (e.g. user cancelled) so the device is freed immediately.
+	// Best effort: once the device is lost there is nothing left to stop.
 	public async interrupt(): Promise<void> {
-		await this.engine?.interruptGenerate();
+		try {
+			await this.engine?.interruptGenerate();
+		} catch (error) {
+			console.warn("Interrupting WebLLM generation failed:", error);
+		}
 	}
 
 	// Stream completion
 	// jsonSchema (a JSON Schema string) enables web-llm's json_object mode; it must be provided by the caller — without a schema the WASM grammar compiler crashes.
 	public async completeStream(messages: Message[], modelId: string, enableThinking: boolean = false, jsonSchema?: string): Promise<void> {
-		if (!this.engine) {
-			throw new Error("Engine is not initialized.");
-		}
+		const engine = await this.ensureEngine();
 
 		try {
-			const chunks = await this.engine.chat.completions.create({
-				messages,
-				temperature: 0,
-				seed: 42,
-				model: modelId,
-				tool_choice: "auto",
-				tools: undefined,
-				response_format: jsonSchema ? { type: "json_object", schema: jsonSchema } : undefined,
-				stream: true, // Enable streaming
-				stream_options: { include_usage: true },
-				extra_body: {
-					enable_thinking: enableThinking,
-				},
-			});
-
-			for await (const chunk of chunks) {
-				// Assuming chunk is of type Chunk (define below if needed)
-				await this.dotnetInstance?.invokeMethodAsync("ReceiveChunkCompletion", chunk);
-			}
+			await this.runCompletion(engine, messages, modelId, enableThinking, jsonSchema);
 		} catch (error) {
 			console.error("Error during streaming completion:", error);
-			// Surface the failure to .NET: otherwise the C# side waits forever for a stream that will never complete.
-			throw error;
+			if (!isDeviceLostError(error)) {
+				// Surface the failure to .NET: otherwise the C# side waits forever for a stream that will never complete.
+				throw error;
+			}
+
+			// The browser lost the WebGPU device and web-llm unloaded every model. Reload the engine
+			// (weights are cached on disk, so this is fast) and retry the request once.
+			console.warn("WebLLM lost its WebGPU device; reloading the model before retrying", error);
+			let reloaded: webllm.MLCEngine;
+			try {
+				reloaded = await this.createEngine();
+			} catch (reloadError) {
+				console.error("Failed to reload WebLLM engine after device loss:", reloadError);
+				throw new Error("The on-device AI model was interrupted by the browser and could not be reloaded. Please try again.");
+			}
+
+			try {
+				await this.runCompletion(reloaded, messages, modelId, enableThinking, jsonSchema);
+			} catch (retryError) {
+				console.error("WebLLM retry after device loss failed:", retryError);
+				throw new Error("The on-device AI model was interrupted by the browser (usually GPU memory pressure). Please try your question again.");
+			}
+		}
+	}
+
+	private async runCompletion(engine: webllm.MLCEngine, messages: Message[], modelId: string, enableThinking: boolean, jsonSchema?: string): Promise<void> {
+		const chunks = await engine.chat.completions.create({
+			messages,
+			temperature: 0,
+			seed: 42,
+			model: modelId,
+			tool_choice: "auto",
+			tools: undefined,
+			response_format: jsonSchema ? { type: "json_object", schema: jsonSchema } : undefined,
+			stream: true, // Enable streaming
+			stream_options: { include_usage: true },
+			extra_body: {
+				enable_thinking: enableThinking,
+			},
+		});
+
+		for await (const chunk of chunks) {
+			// Assuming chunk is of type Chunk (define below if needed)
+			await this.dotnetInstance?.invokeMethodAsync("ReceiveChunkCompletion", chunk);
 		}
 	}
 }
