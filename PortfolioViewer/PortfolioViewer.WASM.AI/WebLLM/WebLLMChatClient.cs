@@ -22,6 +22,35 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 		public const int MaxToolOutputChars = 6000;
 		public const int MaxHistoryMessages = 12;
 
+		// JSON Schema for the tool-call envelope in SystemPromptWithFunctions; passed to WebLLM on retry so decoding is constrained to exactly this shape.
+		public const string ToolCallEnvelopeSchema = """
+{
+	"type": "object",
+	"properties": {
+		"tool_calls": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"id": { "type": "string" },
+					"type": { "enum": ["function"] },
+					"function": {
+						"type": "object",
+						"properties": {
+							"name": { "type": "string" },
+							"arguments": { "type": "string" }
+						},
+						"required": ["name", "arguments"]
+					}
+				},
+				"required": ["id", "type", "function"]
+			}
+		}
+	},
+	"required": ["tool_calls"]
+}
+""";
+
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
 		private const string SystemPromptWithFunctions = """
@@ -241,7 +270,7 @@ Otherwise answer normally.
 						InteropInstance.ConvertMessage(convertedMessages),
 						model,
 						enableThinking,
-						jsonOnly
+						jsonOnly ? ToolCallEnvelopeSchema : null
 					);
 				}
 				catch (Exception ex)

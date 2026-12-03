@@ -436,8 +436,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			}
 
 			calls.Should().HaveCount(2);
-			calls[0][3].Should().Be(false);
-			calls[1][3].Should().Be(true);
+			calls[0][3].Should().BeNull();
+			calls[1][3].Should().Be(WebLLMChatClient.ToolCallEnvelopeSchema);
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().ContainSingle(c => c.Name == "some_tool");
 		}
 

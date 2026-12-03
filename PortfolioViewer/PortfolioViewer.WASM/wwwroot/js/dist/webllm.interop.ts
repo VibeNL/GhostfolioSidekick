@@ -17,36 +17,6 @@ export interface InitProgressReport {
 	text: string;
 }
 
-// JSON Schema for the tool-call envelope WebLLMChatClient expects on a malformed-tool-call retry.
-// Must stay in sync with SystemPromptWithFunctions in WebLLMChatClient.cs. web-llm's json_object mode
-// requires this schema string; without it the WASM grammar compiler crashes with
-// "Cannot pass non-string to stdstring".
-const ToolCallEnvelopeSchema = JSON.stringify({
-	type: "object",
-	properties: {
-		tool_calls: {
-			type: "array",
-			items: {
-				type: "object",
-				properties: {
-					id: { type: "string" },
-					type: { enum: ["function"] },
-					function: {
-						type: "object",
-						properties: {
-							name: { type: "string" },
-							arguments: { type: "string" }
-						},
-						required: ["name", "arguments"]
-					}
-				},
-				required: ["id", "type", "function"]
-			}
-		}
-	},
-	required: ["tool_calls"]
-});
-
 // WebLLM Module
 export class WebLLMInterop {
 	private engine: webllm.MLCEngine | undefined;
@@ -79,7 +49,8 @@ export class WebLLMInterop {
 	}
 
 	// Stream completion
-	public async completeStream(messages: Message[], modelId: string, enableThinking: boolean = false, jsonOnly: boolean = false): Promise<void> {
+	// jsonSchema (a JSON Schema string) enables web-llm's json_object mode; it must be provided by the caller — without a schema the WASM grammar compiler crashes.
+	public async completeStream(messages: Message[], modelId: string, enableThinking: boolean = false, jsonSchema?: string): Promise<void> {
 		if (!this.engine) {
 			throw new Error("Engine is not initialized.");
 		}
@@ -92,7 +63,7 @@ export class WebLLMInterop {
 				model: modelId,
 				tool_choice: "auto",
 				tools: undefined,
-				response_format: jsonOnly ? { type: "json_object", schema: ToolCallEnvelopeSchema } : undefined,
+				response_format: jsonSchema ? { type: "json_object", schema: jsonSchema } : undefined,
 				stream: true, // Enable streaming
 				stream_options: { include_usage: true },
 				extra_body: {
@@ -128,7 +99,7 @@ export async function completeStreamWebLLM(
 	messages: Message[],
 	modelId: string,
 	enableThinking: boolean = false,
-	jsonOnly: boolean = false
+	jsonSchema?: string
 ): Promise<void> {
-	await webLLMInteropInstance.completeStream(messages, modelId, enableThinking, jsonOnly);
+	await webLLMInteropInstance.completeStream(messages, modelId, enableThinking, jsonSchema);
 }
