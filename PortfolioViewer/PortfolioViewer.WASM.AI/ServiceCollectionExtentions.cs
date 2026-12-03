@@ -10,18 +10,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 {
 	public static class ServiceCollectionExtentions
 	{
-		private const string modelid = "Qwen3-4B-q4f32_1-MLC";
-
 		public static void AddWebChatClient(this IServiceCollection services)
 		{
+			services.AddSingleton<IAiModelSelector>(s => new AiModelSelector(s.GetRequiredService<IJSRuntime>()));
+
 			services.AddSingleton<ICustomChatClient>((s) => new WebLLMChatClient(
 				s.GetRequiredService<IJSRuntime>(),
 				s.GetRequiredService<ILogger<WebLLMChatClient>>(),
-				new Dictionary<ChatMode, string> {
-					{ ChatMode.Chat, modelid },
-					{ ChatMode.ChatWithThinking, modelid },
-					{ ChatMode.FunctionCalling, modelid },
-				}
+				s.GetRequiredService<IAiModelSelector>()
 			));
 
 			// Forward IChatClient to the ICustomChatClient registration so that
@@ -30,7 +26,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 
 			services.AddSingleton(s => new ModelInfo
 			{
-				Name = modelid,
+				Name = AiModelCatalog.DefaultId,
 				MaxTokens = 4096
 			});
 		}

@@ -37,14 +37,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 						It.IsAny<string>(), It.IsAny<object[]>()))
 					.ReturnsAsync(default(Microsoft.JSInterop.Infrastructure.IJSVoidResult)!);
 
-			var modelIds = new Dictionary<ChatMode, string>
-			{
-				{ ChatMode.Chat, "chat-model" },
-				{ ChatMode.ChatWithThinking, "thinking-model" },
-				{ ChatMode.FunctionCalling, "function-model" },
-			};
+			var modelSelector = new TestAiModelSelector("chat-model", "thinking-model", "function-model");
 
-			_client = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, modelIds);
+			_client = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, modelSelector);
 
 			_interopInstance = GetInteropInstance(_client);
 		}

@@ -1,6 +1,7 @@
 ﻿declare module "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm" {
     export interface MLCEngine {
         interruptGenerate(): Promise<void>;
+        unload(): Promise<void>;
         chat: {
             completions: {
                 create(options: ChatCompletionRequest): AsyncGenerator<ChatCompletionChunk>;

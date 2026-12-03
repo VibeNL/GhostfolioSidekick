@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 {
 	[method: System.Diagnostics.CodeAnalysis.SuppressMessage("Blocker Code Smell", "S4462:Calls to \"async\" methods should not be blocking", Justification = "Constructor")]
-	public partial class WebLLMChatClient(IJSRuntime jsRuntime, ILogger<WebLLMChatClient> logger, Dictionary<ChatMode, string> modelIds) : ICustomChatClient
+	public partial class WebLLMChatClient(IJSRuntime jsRuntime, ILogger<WebLLMChatClient> logger, IAiModelSelector modelSelector) : ICustomChatClient
 	{
 		private InteropInstance interopInstance = new();
 
@@ -258,7 +258,8 @@ Otherwise answer normally.
 
 		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, bool enableThinking, bool jsonOnly, CancellationToken cancellationToken)
 		{
-			var model = modelIds[ChatMode];
+			// The JS side is the source of truth (it may be running a lighter fallback); this is only the preferred default.
+			var model = ResolveSelectedModel();
 			return Task.Run(async () =>
 			{
 				try
@@ -279,6 +280,26 @@ Otherwise answer normally.
 					throw;
 				}
 			}, cancellationToken);
+		}
+
+		private string ResolveSelectedModel() =>
+			string.Equals(modelSelector.SelectedId, AiModelCatalog.Auto, StringComparison.Ordinal)
+				? AiModelCatalog.DefaultId
+				: modelSelector.SelectedId;
+
+		/// <summary>
+		/// The model ID the JS engine actually has loaded — may be a lighter fallback than the selection.
+		/// </summary>
+		public async Task<string?> GetLoadedModelAsync()
+		{
+			try
+			{
+				return await (await GetModule()).InvokeAsync<string?>("getLoadedModelWebLLM");
+			}
+			catch (Exception)
+			{
+				throw;
+			}
 		}
 
 		private async Task InterruptAsync(IJSObjectReference jsModule)
@@ -585,9 +606,10 @@ Otherwise answer normally.
 			interopInstance.SetProgressReporter(OnProgress);
 			try
 			{
+				var models = await modelSelector.GetPreferenceLadderAsync();
 				await (await GetModule()).InvokeVoidAsync(
 					"initializeWebLLM",
-					modelIds.Select(x => x.Value).Distinct(),
+					models,
 					DotNetObjectReference.Create(interopInstance));
 			}
 			catch (Exception ex)
@@ -628,7 +650,7 @@ Otherwise answer normally.
 
 		public ICustomChatClient Clone()
 		{
-			return new WebLLMChatClient(jsRuntime, logger, modelIds)
+			return new WebLLMChatClient(jsRuntime, logger, modelSelector)
 			{
 				interopInstance = interopInstance,
 				module = module,

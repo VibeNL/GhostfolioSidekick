@@ -13,15 +13,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 	{
 		private readonly Mock<IJSRuntime> _mockJSRuntime;
 		private readonly Mock<ILogger<WebLLMChatClient>> _mockLogger;
-		private readonly Dictionary<ChatMode, string> _modelIds;
+		private readonly TestAiModelSelector _modelSelector;
 		private readonly WebLLMChatClient _client;
 
 		public WebLLMChatClientConcurrencyTests()
 		{
 			_mockJSRuntime = new Mock<IJSRuntime>();
 			_mockLogger = new Mock<ILogger<WebLLMChatClient>>();
-			_modelIds = new Dictionary<ChatMode, string> { { ChatMode.Chat, "test-model" } };
-			_client = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelIds);
+			_modelSelector = new TestAiModelSelector("test-model");
+			_client = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelSelector);
 		}
 
 		[Fact]
