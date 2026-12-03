@@ -1,4 +1,5 @@
-import * as webllm from "https://esm.run/@mlc-ai/web-llm";
+// Pinned: an unversioned import silently picks up upstream releases (see the json_object schema regression).
+import * as webllm from "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm";
 
 // Define types for the module
 export interface DotNetInstance {
@@ -15,6 +16,36 @@ export interface InitProgressReport {
 	timeElapsed: number;
 	text: string;
 }
+
+// JSON Schema for the tool-call envelope WebLLMChatClient expects on a malformed-tool-call retry.
+// Must stay in sync with SystemPromptWithFunctions in WebLLMChatClient.cs. web-llm's json_object mode
+// requires this schema string; without it the WASM grammar compiler crashes with
+// "Cannot pass non-string to stdstring".
+const ToolCallEnvelopeSchema = JSON.stringify({
+	type: "object",
+	properties: {
+		tool_calls: {
+			type: "array",
+			items: {
+				type: "object",
+				properties: {
+					id: { type: "string" },
+					type: { enum: ["function"] },
+					function: {
+						type: "object",
+						properties: {
+							name: { type: "string" },
+							arguments: { type: "string" }
+						},
+						required: ["name", "arguments"]
+					}
+				},
+				required: ["id", "type", "function"]
+			}
+		}
+	},
+	required: ["tool_calls"]
+});
 
 // WebLLM Module
 export class WebLLMInterop {
@@ -61,7 +92,7 @@ export class WebLLMInterop {
 				model: modelId,
 				tool_choice: "auto",
 				tools: undefined,
-				response_format: jsonOnly ? { type: "json_object" } : undefined,
+				response_format: jsonOnly ? { type: "json_object", schema: ToolCallEnvelopeSchema } : undefined,
 				stream: true, // Enable streaming
 				stream_options: { include_usage: true },
 				extra_body: {
