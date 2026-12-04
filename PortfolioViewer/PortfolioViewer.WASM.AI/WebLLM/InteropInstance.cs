@@ -40,7 +40,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			WebLLMCompletions.Enqueue(response);
 		}
 
-		internal static IEnumerable<Message> ConvertMessage(IEnumerable<ChatMessage> chatMessages)
+		public static IEnumerable<Message> ConvertMessage(IEnumerable<ChatMessage> chatMessages)
 		{
 			return chatMessages.Select(chatMessage =>
 			{
@@ -55,6 +55,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 				else if (chatMessage.Role == ChatRole.System)
 				{
 					return new Message("system", chatMessage.Text);
+				}
+				else if (chatMessage.Role == ChatRole.Tool)
+				{
+					// Tool calling is prompt-based, so tool results are fed back as plain user text.
+					return new Message("user", chatMessage.Text);
 				}
 				else
 				{

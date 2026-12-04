@@ -2,6 +2,7 @@ using GhostfolioSidekick.AI.Common;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -10,39 +11,54 @@ using System.Text.RegularExpressions;
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 {
 	[method: System.Diagnostics.CodeAnalysis.SuppressMessage("Blocker Code Smell", "S4462:Calls to \"async\" methods should not be blocking", Justification = "Constructor")]
-	public partial class WebLLMChatClient(IJSRuntime jsRuntime, ILogger<WebLLMChatClient> logger, Dictionary<ChatMode, string> modelIds) : ICustomChatClient
+	public partial class WebLLMChatClient(IJSRuntime jsRuntime, ILogger<WebLLMChatClient> logger, IAiModelSelector modelSelector) : ICustomChatClient
 	{
 		private InteropInstance interopInstance = new();
 
 		private IJSObjectReference? module;
-		private static readonly JsonSerializerOptions options = new() { WriteIndented = true };
+		private static readonly JsonSerializerOptions options = new() { WriteIndented = false };
+
+		// Cap tool output fed back to the model so small context windows (mobile) are not blown.
+		public const int MaxToolOutputChars = 6000;
+		public const int MaxHistoryMessages = 12;
+
+		// JSON Schema for the tool-call envelope in SystemPromptWithFunctions; passed to WebLLM on retry so decoding is constrained to exactly this shape.
+		public const string ToolCallEnvelopeSchema = """
+{
+	"type": "object",
+	"properties": {
+		"tool_calls": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"id": { "type": "string" },
+					"type": { "enum": ["function"] },
+					"function": {
+						"type": "object",
+						"properties": {
+							"name": { "type": "string" },
+							"arguments": { "type": "string" }
+						},
+						"required": ["name", "arguments"]
+					}
+				},
+				"required": ["id", "type", "function"]
+			}
+		}
+	},
+	"required": ["tool_calls"]
+}
+""";
 
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
 		private const string SystemPromptWithFunctions = """
-You are an AI assistant that can answer questions or call functions to get specific information.
-
-You have access to the following functions:
-
+You can call functions to get data. Available functions (name, description, JSON-schema parameters):
 [FUNCTIONS]
-
-If a user asks something that can be answered with a function, use a tool_calls array with per function an id, name and valid JSON arguments. If not, answer normally.
-Do not respond with any other text than the tool_calls array when answering with a function.
-
-IMPORTANT: Make sure the "arguments" value is a JSON-encoded STRING, not a JSON object directly. 
-Use the format: "arguments": "{\"parameter1\": \"value\", \"parameter2\": true}"
-
-Format function calls like this:
-{ "tool_calls": [
-    {
-        "id": "call_abc123",
-        "type": "function",
-        "function": {
-            "name": "MyFunction",
-            "arguments": "{\"parameter1\": \"It is going up\",\"parameter2\": \"true\"}"
-        }
-    }
-] }
+If a function is needed, reply with ONLY this JSON (one entry per call; "arguments" is a JSON-encoded STRING):
+{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"<name>","arguments":"{\"param\":\"value\"}"}}]}
+Otherwise answer normally.
 """;
 
 		public async Task<ChatResponse> GetResponseAsync(
@@ -50,15 +66,7 @@ Format function calls like this:
 			ChatOptions? options = null,
 			CancellationToken cancellationToken = default)
 		{
-			// Call GetStreamingResponseAsync
-			var msg = new StringBuilder();
-			await foreach (var response in GetStreamingResponseAsync(messages, options, cancellationToken))
-			{
-				msg.Append(response.Text);
-			}
-
-			// If no response was received, return an empty response
-			return new ChatResponse(new ChatMessage(ChatRole.Assistant, msg.ToString()));
+			return await GetStreamingResponseAsync(messages, options, cancellationToken).ToChatResponseAsync(cancellationToken);
 		}
 
 		public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -68,20 +76,65 @@ Format function calls like this:
 		{
 			ValidateInteropInstance();
 
-			var convertedMessages = PrepareMessages(messages, options);
+			var materialized = messages.ToList();
+
+			// The MAF function-invocation layer has just run the tools: let the model answer in prose without offering tools again.
+			if (EndsWithToolResults(materialized) && options?.Tools?.Count > 0)
+			{
+				options = options.Clone();
+				options.Tools = null;
+			}
+
+			var convertedMessages = PrepareMessages(materialized, options);
 			if (IsEmptyMessageList(convertedMessages))
 			{
 				yield return new ChatResponseUpdate(ChatRole.Assistant, string.Empty);
 				yield break;
 			}
 
-			StartStreamingAsync(convertedMessages, cancellationToken);
+			// Thinking tokens are expensive on-device: skip them when the model only has to emit a tool-call JSON.
+			var enableThinking = ChatMode == ChatMode.ChatWithThinking && !HasTools(options);
 
-			await foreach (var update in ProcessStreamingResponseAsync(messages, options, cancellationToken))
+			// A malformed tool-call JSON is retried once, with a correction hint and the JS side constrained to JSON output.
+			for (var attempt = 0; attempt <= 1; attempt++)
 			{
-				yield return update;
+				var retry = attempt == 1;
+				var state = new StreamState { AllowRetry = !retry };
+				var attemptMessages = retry
+					? [.. convertedMessages, new ChatMessage(ChatRole.User, RetryHint)]
+					: convertedMessages;
+				var startTask = StartStreamingAsync(attemptMessages, enableThinking, retry, cancellationToken);
+
+				try
+				{
+					await foreach (var update in ProcessStreamingResponseAsync(options, startTask, state, cancellationToken))
+					{
+						yield return update;
+					}
+				}
+				finally
+				{
+					// Drop chunks left behind by a cancelled/failed stream (queue is shared between clones).
+					interopInstance.WebLLMCompletions.Clear();
+				}
+
+				if (!state.Malformed)
+				{
+					yield break;
+				}
+
+				logger.LogWarning("Model produced a malformed tool call; retrying once with JSON-constrained output");
 			}
 		}
+
+		private sealed class StreamState
+		{
+			public bool AllowRetry { get; init; }
+
+			public bool Malformed { get; set; }
+		}
+
+		private const string RetryHint = "Your previous reply was not valid JSON. Reply again with ONLY the JSON object {\"tool_calls\":[...]} in the exact format specified.";
 
 		private void ValidateInteropInstance()
 		{
@@ -98,7 +151,7 @@ Format function calls like this:
 
 		private static List<ChatMessage> PrepareMessages(IEnumerable<ChatMessage> messages, ChatOptions? options)
 		{
-			var list = messages.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList();
+			var list = TrimHistory(FlattenToolMessages(messages).Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList());
 			var convertedMessages = list
 				.Select((x, i) => i == list.Count - 1 ? Fix(x) : x)
 				.Select(RemoveThink)
@@ -116,6 +169,56 @@ Format function calls like this:
 			}
 
 			return convertedMessages;
+		}
+
+		private static bool IsToolExchange(ChatMessage message)
+		{
+			return message.Contents.Any(c => c is FunctionCallContent or FunctionResultContent);
+		}
+
+		private static bool EndsWithToolResults(List<ChatMessage> messages)
+		{
+			return messages.Count > 0 && messages[^1].Contents.Any(c => c is FunctionResultContent);
+		}
+
+		// Tool calling is prompt-based: only the current exchange's results are replayed (as one user message); older exchanges are dropped.
+		public static List<ChatMessage> FlattenToolMessages(IEnumerable<ChatMessage> messages)
+		{
+			var list = messages.ToList();
+			var lastPlain = list.FindLastIndex(m => !IsToolExchange(m));
+			var result = list.Take(lastPlain + 1).Where(m => !IsToolExchange(m)).ToList();
+
+			var results = list.Skip(lastPlain + 1)
+				.SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+				.Select(r => TruncateToolOutput(r.Result?.ToString() ?? "[Function returned null]"))
+				.ToList();
+
+			if (results.Count > 0)
+			{
+				result.Add(new ChatMessage(ChatRole.User, $"Here are the results from the data tools:\n\n{string.Join("\n\n", results)}\n\nPlease answer the original question using this data."));
+			}
+
+			return result;
+		}
+
+		// Only the prompt is trimmed (the stored session history is untouched) so small context windows survive long chats.
+		public static List<ChatMessage> TrimHistory(List<ChatMessage> list)
+		{
+			var system = list.Where(m => m.Role == ChatRole.System).ToList();
+			var rest = list.Where(m => m.Role != ChatRole.System).ToList();
+			if (rest.Count <= MaxHistoryMessages)
+			{
+				return list;
+			}
+
+			var window = rest.Skip(rest.Count - MaxHistoryMessages).ToList();
+			var firstUser = window.FindIndex(m => m.Role == ChatRole.User);
+			if (firstUser > 0)
+			{
+				window = window.Skip(firstUser).ToList();
+			}
+
+			return [.. system, .. window];
 		}
 
 		private static bool ShouldAddFunctionPrompt(ChatOptions? options)
@@ -153,31 +256,68 @@ Format function calls like this:
 			return functionDefinitions.ToString();
 		}
 
-		private void StartStreamingAsync(List<ChatMessage> convertedMessages, CancellationToken cancellationToken)
+		private Task StartStreamingAsync(List<ChatMessage> convertedMessages, bool enableThinking, bool jsonOnly, CancellationToken cancellationToken)
 		{
-			var model = modelIds[ChatMode];
-			_ = Task.Run(async () =>
+			// The JS side is the source of truth (it may be running a lighter fallback); this is only the preferred default.
+			var model = ResolveSelectedModel();
+			return Task.Run(async () =>
 			{
 				try
 				{
-					await (await GetModule()).InvokeVoidAsync(
+					var jsModule = await GetModule();
+					await using var registration = cancellationToken.Register(() => _ = InterruptAsync(jsModule));
+					await jsModule.InvokeVoidAsync(
 						"completeStreamWebLLM",
 						InteropInstance.ConvertMessage(convertedMessages),
 						model,
-						ChatMode == ChatMode.ChatWithThinking,
-						null
+						enableThinking,
+						jsonOnly ? ToolCallEnvelopeSchema : null
 					);
 				}
 				catch (Exception ex)
 				{
 					logger.LogError(ex, "Failed to start WebLLM streaming completion");
+					throw;
 				}
 			}, cancellationToken);
 		}
 
+		private string ResolveSelectedModel() =>
+			string.Equals(modelSelector.SelectedId, AiModelCatalog.Auto, StringComparison.Ordinal)
+				? AiModelCatalog.DefaultId
+				: modelSelector.SelectedId;
+
+		/// <summary>
+		/// The model ID the JS engine actually has loaded — may be a lighter fallback than the selection.
+		/// </summary>
+		public async Task<string?> GetLoadedModelAsync()
+		{
+			try
+			{
+				return await (await GetModule()).InvokeAsync<string?>("getLoadedModelWebLLM");
+			}
+			catch (Exception)
+			{
+				throw;
+			}
+		}
+
+		private async Task InterruptAsync(IJSObjectReference jsModule)
+		{
+			try
+			{
+				await jsModule.InvokeVoidAsync("interruptWebLLM");
+			}
+			catch (Exception ex)
+			{
+				logger.LogWarning(ex, "Failed to interrupt WebLLM generation");
+			}
+		}
+
 		private async IAsyncEnumerable<ChatResponseUpdate> ProcessStreamingResponseAsync(
-			IEnumerable<ChatMessage> originalMessages,
 			ChatOptions? options,
+			Task startTask,
+			StreamState state,
 			[EnumeratorCancellation] CancellationToken cancellationToken)
 		{
 			var totalTextBuilder = new StringBuilder();
@@ -187,13 +327,19 @@ Format function calls like this:
 				var response = TryDequeueResponse();
 				if (response == null)
 				{
-					await Task.Delay(1, cancellationToken);
+					// Fail fast instead of spinning forever when the JS side failed to start (e.g. out of GPU memory).
+					if (startTask.IsFaulted)
+					{
+						await startTask;
+					}
+
+					await Task.Delay(10, cancellationToken);
 					continue;
 				}
 
 				if (response.IsStreamComplete)
 				{
-					await foreach (var finalUpdate in HandleStreamComplete(originalMessages, options, totalTextBuilder, cancellationToken))
+					foreach (var finalUpdate in HandleStreamComplete(options, totalTextBuilder, state))
 					{
 						yield return finalUpdate;
 					}
@@ -220,11 +366,7 @@ Format function calls like this:
 				: null;
 		}
 
-		private async IAsyncEnumerable<ChatResponseUpdate> HandleStreamComplete(
-			IEnumerable<ChatMessage> originalMessages,
-			ChatOptions? options,
-			StringBuilder totalTextBuilder,
-			[EnumeratorCancellation] CancellationToken cancellationToken)
+		private IEnumerable<ChatResponseUpdate> 		HandleStreamComplete(ChatOptions? options, StringBuilder totalTextBuilder, StreamState state)
 		{
 			if (!HasTools(options) || totalTextBuilder.Length == 0)
 			{
@@ -234,34 +376,41 @@ Format function calls like this:
 			var totalText = totalTextBuilder.ToString();
 			if (!TryParseToolCalls(totalText, out var toolCalls))
 			{
+				if (state.AllowRetry && LooksLikeToolCall(totalText))
+				{
+					state.Malformed = true;
+					yield break;
+				}
+
 				// Model responded with prose instead of a tool call — emit as-is
 				yield return new ChatResponseUpdate(ChatRole.Assistant, ChatMessageContentHelper.ToDisplayText(totalText).Trim());
 				yield break;
 			}
 
-			// Execute every tool and collect results
-			var toolResults = new List<string>();
-			foreach (var toolCall in toolCalls)
-			{
-				var output = await CallToolAsync(options!, toolCall.Name, toolCall.Arguments);
-				toolResults.Add(output);
-			}
+			// Hand the calls to the MAF function-invocation layer, which runs the tools and calls us again with the results.
+			var tools = options!.Tools!.OfType<AIFunction>().ToList();
+			var normalized = toolCalls
+				.Select(c => new FunctionCallContent(
+					c.CallId,
+					tools.Find(t => t.Name.Equals(c.Name, StringComparison.OrdinalIgnoreCase))?.Name ?? c.Name,
+					c.Arguments))
+				.ToList<AIContent>();
 
-			// Build synthesis conversation:
-			// - original history (user question + prior assistant turns)
-			// - a single User message that contains all tool results, asking the model to synthesize
-			var combinedResults = string.Join("\n\n", toolResults);
-			var synthesisMessages = new List<ChatMessage>(originalMessages)
-			{
-				new ChatMessage(ChatRole.User, $"Here are the results from the data tools:\n\n{combinedResults}\n\nPlease answer the original question using this data."),
-			};
-
-			// Second LLM call — no tools, so the model produces a natural language response
-			await foreach (var update in GetStreamingResponseAsync(synthesisMessages, options: null, cancellationToken))
-			{
-				yield return update;
-			}
+			yield return new ChatResponseUpdate(ChatRole.Assistant, normalized);
 		}
+
+		private static bool LooksLikeToolCall(string text)
+		{
+			// Static overloads are the only ones accepting a match timeout; ToString() returns the pattern.
+			var visible = Regex.Replace(text, ThinkTagRegex.ToString(), string.Empty, ThinkTagRegex.Options, RegexMatchTimeout);
+			return visible.Contains("tool_calls", StringComparison.Ordinal) && !Regex.IsMatch(visible, EmptyToolCallsPattern, RegexOptions.None, RegexMatchTimeout);
+		}
+
+		// An explicit empty list is a valid "no tool needed" reply, not a malformed call.
+		private const string EmptyToolCallsPattern = "\"tool_calls\"\\s*:\\s*\\[\\s*\\]";
+
+		// Model output can be large; bound regex execution so a pathological payload cannot stall the stream.
+		private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromSeconds(1);
 
 		private static string? ExtractContentFromResponse(WebLLMCompletion response)
 		{
@@ -457,9 +606,10 @@ Format function calls like this:
 			interopInstance.SetProgressReporter(OnProgress);
 			try
 			{
+				var models = await modelSelector.GetPreferenceLadderAsync();
 				await (await GetModule()).InvokeVoidAsync(
 					"initializeWebLLM",
-					modelIds.Select(x => x.Value).Distinct(),
+					models,
 					DotNetObjectReference.Create(interopInstance));
 			}
 			catch (Exception ex)
@@ -500,7 +650,7 @@ Format function calls like this:
 
 		public ICustomChatClient Clone()
 		{
-			return new WebLLMChatClient(jsRuntime, logger, modelIds)
+			return new WebLLMChatClient(jsRuntime, logger, modelSelector)
 			{
 				interopInstance = interopInstance,
 				module = module,
@@ -508,30 +658,11 @@ Format function calls like this:
 			};
 		}
 
-		private async Task<string> CallToolAsync(ChatOptions options, string name, IDictionary<string, object?>? arguments)
+		public static string TruncateToolOutput(string output)
 		{
-			var tool = options.Tools?.OfType<AIFunction>()
-				.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-			if (tool == null)
-			{
-				logger.LogWarning("Tool with name '{ToolName}' not found.", name);
-				return $"Tool '{name}' not found.";
-			}
-
-			try
-			{
-				var aiArgs = arguments != null ? new AIFunctionArguments(arguments) : null;
-				var result = await tool.InvokeAsync(aiArgs);
-				var output = result?.ToString() ?? "[Function returned null]";
-				logger.LogInformation("Tool '{ToolName}' executed with output: {Output}", name, output);
-				return output;
-			}
-			catch (Exception ex)
-			{
-				logger.LogError(ex, "Error executing tool '{ToolName}' with arguments: {Arguments}", name, JsonSerializer.Serialize(arguments));
-				return $"Error executing tool '{name}': {ex.Message}";
-			}
+			return output.Length <= MaxToolOutputChars
+				? output
+				: output[..MaxToolOutputChars] + "\n[output truncated]";
 		}
 
 		public void Dispose()

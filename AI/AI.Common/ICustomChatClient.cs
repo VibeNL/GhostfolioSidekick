@@ -9,6 +9,9 @@ namespace GhostfolioSidekick.AI.Common
 		ChatMode ChatMode { get; set; }
 
 		Task InitializeAsync(IProgress<InitializeProgress> OnProgress);
+
+		/// <summary>Returns the id of the model currently loaded by the client, or null when unknown.</summary>
+		Task<string?> GetLoadedModelAsync() => Task.FromResult<string?>(null);
 	}
 
 	public enum ChatMode

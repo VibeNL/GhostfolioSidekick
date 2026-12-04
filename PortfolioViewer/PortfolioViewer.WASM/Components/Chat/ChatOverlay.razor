@@ -20,8 +20,23 @@
 
 			<!-- Header -->
 			<div style="background-color: #2563eb; color: white; padding: 16px; display: flex; justify-content: space-between; align-items: center;">
-				<div style="display: flex; align-items: center; gap: 8px;">
+				<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
 					<span style="font-size: 18px; font-weight: bold;">Sidekick Assistant</span>
+					<select id="ai-model-select" @onchange="OnModelSelected" disabled="@IsBusy" title="AI model (Auto picks the best that fits this device)"
+							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
+						<option value="@AiModelCatalog.Auto" selected="@(SelectedModel == AiModelCatalog.Auto)" style="color: black;">Auto</option>
+						@foreach (var option in ModelOptions)
+						{
+							<option value="@option.Id" selected="@(SelectedModel == option.Id)" style="color: black;">@option.Label</option>
+						}
+					</select>
+					@if (!string.IsNullOrWhiteSpace(EffectiveModelLabel))
+					{
+						<span title="The model actually running on this device (a lighter fallback may be active)."
+							  style="font-size: 12px; background-color: rgba(255,255,255,0.2); padding: 2px 6px; border-radius: 8px;">
+							@EffectiveModelLabel
+						</span>
+					}
 					@if (wakeLockActive)
 					{
 						<span style="font-size: 12px; background-color: rgba(255,255,255,0.2); padding: 2px 6px; border-radius: 8px; display: flex; align-items: center; gap: 4px;">

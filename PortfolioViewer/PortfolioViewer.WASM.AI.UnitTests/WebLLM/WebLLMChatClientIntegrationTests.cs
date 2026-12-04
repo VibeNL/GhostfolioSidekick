@@ -14,20 +14,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 	{
 		private readonly Mock<IJSRuntime> _mockJSRuntime;
 		private readonly Mock<ILogger<WebLLMChatClient>> _mockLogger;
-		private readonly Dictionary<ChatMode, string> _modelIds;
+		private readonly TestAiModelSelector _modelSelector;
 		private readonly WebLLMChatClient _client;
 
 		public WebLLMChatClientIntegrationTests()
 		{
 			_mockJSRuntime = new Mock<IJSRuntime>();
 			_mockLogger = new Mock<ILogger<WebLLMChatClient>>();
-			_modelIds = new Dictionary<ChatMode, string>
-			{
-				{ ChatMode.Chat, "test-chat-model" },
-				{ ChatMode.ChatWithThinking, "test-thinking-model" },
-				{ ChatMode.FunctionCalling, "test-function-model" }
-			};
-			_client = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelIds);
+			_modelSelector = new TestAiModelSelector("test-chat-model", "test-thinking-model", "test-function-model");
+			_client = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelSelector);
 		}
 
 		[Fact]
@@ -173,16 +168,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 		}
 
 		[Fact]
-		public void Constructor_ShouldStoreModelIdsCorrectly()
+		public void Constructor_ShouldAcceptCustomSelector()
 		{
 			// Arrange & Act
-			var testModelIds = new Dictionary<ChatMode, string>
-			{
-				{ ChatMode.Chat, "custom-chat-model" },
-				{ ChatMode.FunctionCalling, "custom-function-model" }
-			};
+			var customSelector = new TestAiModelSelector("custom-model");
 
-			var customClient = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, testModelIds)
+			var customClient = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, customSelector)
 			{
 				ChatMode = ChatMode.FunctionCalling
 			};
@@ -195,35 +186,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 		public void Constructor_ShouldAcceptValidParameters()
 		{
 			// Act & Assert - Constructor should not throw with valid parameters
-			var action = () => new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelIds);
+			var action = () => new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelSelector);
 
 			action.Should().NotThrow();
-		}
-
-		[Fact]
-		public void ModelIds_ShouldContainAllRequiredChatModes()
-		{
-			// Assert
-			_modelIds.Should().ContainKey(ChatMode.Chat);
-			_modelIds.Should().ContainKey(ChatMode.ChatWithThinking);
-			_modelIds.Should().ContainKey(ChatMode.FunctionCalling);
-			_modelIds.Count.Should().Be(3);
-		}
-
-		[Fact]
-		public void ModelIds_ShouldHaveValidModelNames()
-		{
-			// Assert
-			_modelIds[ChatMode.Chat].Should().Be("test-chat-model");
-			_modelIds[ChatMode.ChatWithThinking].Should().Be("test-thinking-model");
-			_modelIds[ChatMode.FunctionCalling].Should().Be("test-function-model");
 		}
 
 		[Fact]
 		public void ChatMode_ShouldDefaultToChat()
 		{
 			// Arrange & Act
-			var newClient = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelIds);
+			var newClient = new WebLLMChatClient(_mockJSRuntime.Object, _mockLogger.Object, _modelSelector);
 
 			// Assert
 			newClient.ChatMode.Should().Be(ChatMode.Chat);

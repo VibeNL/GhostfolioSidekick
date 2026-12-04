@@ -9,7 +9,9 @@ namespace GhostfolioSidekick.AI.Agents
 	[ExcludeFromCodeCoverage]
 	public class AgentOrchestrator
 	{
-		private readonly ChatClientAgent mainAgent;
+		private ChatClientAgent mainAgent;
+		private DateOnly agentDate = DateOnly.FromDateTime(DateTime.UtcNow);
+		private readonly List<AITool> allTools;
 		private readonly AgentLogger logger;
 		private readonly ICustomChatClient chatClient;
 		private AgentSession? session;
@@ -20,7 +22,7 @@ namespace GhostfolioSidekick.AI.Agents
 
 			var toolProviders = (serviceProvider.GetService(typeof(IEnumerable<IAgentToolProvider>)) as IEnumerable<IAgentToolProvider>)
 				?.ToList() ?? [];
-			var allTools = new List<AITool>();
+			allTools = [];
 
 			foreach (var provider in toolProviders)
 			{
@@ -59,13 +61,25 @@ namespace GhostfolioSidekick.AI.Agents
 			List<ChatMessage> cleanedChatHistory = [];
 			if (session.TryGetInMemoryChatHistory(out var chatHistory))
 			{
-				// Add toolcall messages as additional properties to the next message from the agent, so that they can be displayed in the UI.
-				List<ChatMessage> toolsCalls = [];
-				foreach (var message in chatHistory.Where(x => !string.IsNullOrWhiteSpace(x.Text)))
+				// Add toolcall names as additional properties to the next message from the agent, so that they can be displayed in the UI.
+				List<string> toolsCalls = [];
+				foreach (var message in chatHistory)
 				{
+					var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.Name).ToList();
+					if (calls.Count != 0)
+					{
+						toolsCalls.AddRange(calls);
+						continue;
+					}
+
+					if (string.IsNullOrWhiteSpace(message.Text))
+					{
+						continue;
+					}
+
 					if (message.Role == ChatRole.Tool)
 					{
-						toolsCalls.Add(message);
+						toolsCalls.Add(message.Text);
 					}
 					else
 					{
@@ -83,7 +97,7 @@ namespace GhostfolioSidekick.AI.Agents
 
 						if (toolsCalls.Count != 0)
 						{
-							message.AdditionalProperties["tool_call"] = string.Join(", ", toolsCalls.Select(tc => tc.Text ?? string.Empty));
+							message.AdditionalProperties["tool_call"] = string.Join(", ", toolsCalls);
 							toolsCalls.Clear();
 						}
 
@@ -98,6 +112,14 @@ namespace GhostfolioSidekick.AI.Agents
 		public async IAsyncEnumerable<AgentResponseUpdate> AskQuestion(string input)
 		{
 			logger.StartAgent(mainAgent.Name ?? "<????>");
+
+			// The system prompt embeds today's date; rebuild the agent (the session is kept) when a chat spans midnight.
+			var today = DateOnly.FromDateTime(DateTime.UtcNow);
+			if (today != agentDate)
+			{
+				mainAgent = GhostfolioSidekick.Create(chatClient, allTools);
+				agentDate = today;
+			}
 
 			if (session == null)
 			{

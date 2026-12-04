@@ -1,5 +1,6 @@
 using GhostfolioSidekick.AI.Agents;
 using GhostfolioSidekick.AI.Common;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Markdig;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -11,6 +12,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 	public partial class ChatOverlay : ComponentBase, IDisposable
 	{
 		[Inject] private IJSRuntime JS { get; set; }
+		[Inject] private ICustomChatClient ChatClient { get; set; } = default!;
 
 		private bool IsOpen;
 		private string CurrentMessage = "";
@@ -25,6 +27,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		private readonly List<ChatMessage> memory = [];
 		private readonly AgentOrchestrator orchestrator;
 		private readonly AgentLogger agentLogger;
+		private readonly IAiModelSelector modelSelector;
+		private string selectedModel = AiModelCatalog.Auto;
+		private string? effectiveModelId;
+
+		internal IReadOnlyList<AiModelOption> ModelOptions => AiModelCatalog.Options;
+		internal string SelectedModel => selectedModel;
+		internal bool IsBusy => IsBotTyping || lastProgress.Progress < 1;
+		internal string? EffectiveModelLabel => AiModelCatalog.Find(effectiveModelId)?.Label;
 
 		internal string CurrentAgentName => agentLogger.CurrentAgentName;
 
@@ -32,15 +42,61 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		private readonly MarkdownPipeline pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().Build();
 
-		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger)
+		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger, IAiModelSelector modelSelector)
 		{
 			orchestrator = agentOrchestrator;
 			this.agentLogger = agentLogger;
 			this.JS = JS;
+			this.modelSelector = modelSelector;
 			progress.ProgressChanged += OnWebLlmInitialization;
 
 			// Subscribe to AgentLogger event
 			agentLogger.CurrentAgentNameChanged += OnCurrentAgentNameChanged;
+		}
+
+		private bool modelSelectionLoaded;
+
+		protected override async Task OnAfterRenderAsync(bool firstRender)
+		{
+			if (!modelSelectionLoaded)
+			{
+				modelSelectionLoaded = true;
+				selectedModel = await modelSelector.LoadSelectionAsync();
+				StateHasChanged();
+			}
+		}
+
+		private async Task OnModelSelected(ChangeEventArgs e)
+		{
+			var id = e.Value?.ToString();
+			if (!AiModelCatalog.IsKnown(id))
+			{
+				return;
+			}
+
+			selectedModel = id!;
+			try
+			{
+				await modelSelector.SelectAsync(id!);
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"Failed to persist AI model selection: {ex.Message}");
+			}
+
+			if (!IsInitialized)
+			{
+				return; // the pending initial initialization will pick up the new ladder
+			}
+
+			try
+			{
+				await InitializeLlmAsync();
+			}
+			catch (Exception ex)
+			{
+				memory.Add(new ChatMessage(ChatRole.System, $"Error: {ex.Message}"));
+			}
 		}
 
 		private void ClearChat()
@@ -110,11 +166,25 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			try
 			{
 				await orchestrator.InitializeAsync(progress);
+				await RefreshEffectiveModelAsync();
+				StateHasChanged();
 			}
 			catch (Exception e)
 			{
 				Console.WriteLine(e.Message);
 				throw;
+			}
+		}
+
+		private async Task RefreshEffectiveModelAsync()
+		{
+			try
+			{
+				effectiveModelId = await ChatClient.GetLoadedModelAsync();
+			}
+			catch (Exception)
+			{
+				effectiveModelId = null;
 			}
 		}
 

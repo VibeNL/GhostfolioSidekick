@@ -1,5 +1,6 @@
 using GhostfolioSidekick.AI.Common;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
+using Microsoft.Extensions.AI;
 using Moq;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
@@ -26,6 +27,18 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			// Assert
 			Assert.NotNull(_interopInstance.WebLLMCompletions);
 			Assert.Empty(_interopInstance.WebLLMCompletions);
+		}
+
+		[Fact]
+		public void ConvertMessage_ToolRole_IsConvertedToUser()
+		{
+			var messages = new List<ChatMessage> { new(ChatRole.Tool, "tool result") };
+
+			var result = InteropInstance.ConvertMessage(messages).ToList();
+
+			Assert.Single(result);
+			Assert.Equal("user", result[0].Role);
+			Assert.Equal("tool result", result[0].Content);
 		}
 
 		[Fact]
