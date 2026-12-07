@@ -86,7 +86,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.SuppressAsyncSuffixInActionNames = false;
 			});
 
-			// Optional server-side LLM inference (dotLLM), disabled by default via AiServer:Enabled.
+			// Server-side LLM inference (dotLLM), always started with the service.
 			// Loaded synchronously at startup so API and sidecar share one process; failures are non-fatal.
 			var aiServerLoggerFactory = LoggerFactory.Create(logging =>
 			{
@@ -126,7 +126,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
 
-			// OpenAI-compatible inference endpoints (/v1/chat/completions, /v1/models, ...) when enabled.
+			// OpenAI-compatible inference endpoints (/v1/chat/completions, /v1/models, ...) when the AI server started.
 			if (aiServerState is not null)
 				app.MapDotLLMEndpoints(serveUi: false);
 

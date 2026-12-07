@@ -6,25 +6,18 @@ using Microsoft.Extensions.Logging;
 namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 {
 	/// <summary>
-	/// Starts the optional server-side LLM inference (dotLLM) when enabled via configuration.
+	/// Starts the server-side LLM inference (dotLLM) at startup.
 	/// </summary>
 	public static class AiServerHost
 	{
-		/// <summary>Environment variable that enables hosting of server-side inference (e.g. "true").</summary>
-		public const string EnabledEnvironmentVariable = "AI_SERVER_ENABLED";
-
 		/// <summary>
-		/// Loads the configured model and returns a ready-to-serve state, or null when disabled or on failure.
-		/// Hosting is optional: enable via the AI_SERVER_ENABLED environment variable or AiServer:Enabled in configuration.
+		/// Loads the configured model and returns a ready-to-serve state, or null on failure.
 		/// Never throws: failures are logged as critical so the rest of the service keeps running without inference.
 		/// </summary>
 		public static ServerState? TryStart(IConfiguration configuration, ILogger logger)
 		{
 			var options = new AiServerOptions();
 			configuration.GetSection(AiServerOptions.SectionName).Bind(options);
-
-			if (!IsEnabledByEnvironment() && !options.Enabled)
-				return null;
 
 			try
 			{
@@ -74,12 +67,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 
 			using var downloader = new HuggingFaceDownloader();
 			return downloader.DownloadFileAsync(options.ModelRepo, options.ModelFile, progress: progress).GetAwaiter().GetResult();
-		}
-
-		private static bool IsEnabledByEnvironment()
-		{
-			var value = Environment.GetEnvironmentVariable(EnabledEnvironmentVariable);
-			return value is not null && (value.Equals("true", StringComparison.OrdinalIgnoreCase) || value == "1");
 		}
 	}
 }

@@ -17,7 +17,7 @@
     <PackageVersion Include="CompareNETObjects" Version="4.84.0" />
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="CsvHelper" Version="34.1.0" />
-    <!-- GPL-3.0-only (repo is MIT): optional server-side LLM inference, disabled by default via AiServer:Enabled -->
+    <!-- GPL-3.0-only (repo is MIT): server-side LLM inference, always started with the service -->
     <PackageVersion Include="DotLLM.Server" Version="0.1.0-preview.3" />
     <PackageVersion Include="Fastenshtein" Version="1.1.1" />
     <PackageVersion Include="FuzzySharp" Version="2.0.2" />

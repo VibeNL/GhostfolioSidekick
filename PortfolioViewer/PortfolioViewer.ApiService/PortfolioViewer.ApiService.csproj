@@ -18,7 +18,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Optional server-side LLM inference (OpenAI-compatible /v1/chat/completions); gated by AiServer:Enabled -->
+		<!-- Server-side LLM inference (OpenAI-compatible /v1/chat/completions), always started with the service -->
 		<PackageReference Include="DotLLM.Server" />
 		<PackageReference Include="Grpc.Net.Client" />
 		<PackageReference Include="Grpc.Tools" />
