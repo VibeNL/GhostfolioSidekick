@@ -1,11 +1,14 @@
+using DotLLM.Server;
 using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
+using GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using GhostfolioSidekick.PortfolioViewer.ServiceDefaults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
 using Scalar.AspNetCore;
 using System.Diagnostics.CodeAnalysis;
 
@@ -83,6 +86,18 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.SuppressAsyncSuffixInActionNames = false;
 			});
 
+			// Optional server-side LLM inference (dotLLM), disabled by default via AiServer:Enabled.
+			// Loaded synchronously at startup so API and sidecar share one process; failures are non-fatal.
+			var aiServerLoggerFactory = LoggerFactory.Create(logging =>
+			{
+				logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
+				logging.AddConsole();
+			});
+			var aiServerState = AiServerHost.TryStart(builder.Configuration, aiServerLoggerFactory.CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer"));
+
+			if (aiServerState is not null)
+				builder.Services.AddDotLLM(aiServerState);
+
 			var app = builder.Build();
 
 			app.UseCors();
@@ -110,6 +125,11 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			app.MapGrpcService<SyncGrpcService>().EnableGrpcWeb();
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
+
+			// OpenAI-compatible inference endpoints (/v1/chat/completions, /v1/models, ...) when enabled.
+			if (aiServerState is not null)
+				app.MapDotLLMEndpoints(serveUi: false);
+
 			app.MapDefaultEndpoints();
 
 			// Static files and fallback should come last

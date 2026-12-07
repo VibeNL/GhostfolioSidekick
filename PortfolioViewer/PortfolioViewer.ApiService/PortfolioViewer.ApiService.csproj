@@ -18,6 +18,8 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- Optional server-side LLM inference (OpenAI-compatible /v1/chat/completions); gated by AiServer:Enabled -->
+		<PackageReference Include="DotLLM.Server" />
 		<PackageReference Include="Grpc.Net.Client" />
 		<PackageReference Include="Grpc.Tools" />
 		<PackageReference Include="HtmlAgilityPack" />
@@ -30,5 +32,12 @@
 	<ItemGroup>
 		<Protobuf Include="Protos\sync.proto" GrpcServices="Server" />
 	</ItemGroup>
+
+	<Target Name="ExcludeDotLlmServerStaticWebAssets" BeforeTargets="GenerateStaticWebAssetsManifest">
+		<!-- Exclude DotLLM.Server's bundled chat UI static assets: the UI is served from embedded resources and we map endpoints with serveUi:false, so they would only conflict with our own wwwroot/index.html -->
+		<ItemGroup>
+			<StaticWebAsset Remove="@(StaticWebAsset)" Condition="$([System.String]::Equals('%(SourceId)', 'DotLLM.Server'))" />
+		</ItemGroup>
+	</Target>
 
 </Project>

@@ -2,6 +2,7 @@
 @using Microsoft.Agents.AI
 @using Microsoft.Extensions.AI
 @using GhostfolioSidekick.AI.Common
+@using GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 
 <!-- Floating Chat Button -->
 <div style="position: fixed; bottom: 24px; right: 24px; z-index: 1000;">
@@ -22,7 +23,12 @@
 			<div style="background-color: #2563eb; color: white; padding: 16px; display: flex; justify-content: space-between; align-items: center;">
 				<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
 					<span style="font-size: 18px; font-weight: bold;">Sidekick Assistant</span>
-					<select id="ai-model-select" @onchange="OnModelSelected" disabled="@IsBusy" title="AI model (Auto picks the best that fits this device)"
+					<select id="ai-inference-select" @onchange="OnInferenceModeSelected" disabled="@IsBusy" title="Where the AI model runs: in your browser (WebGPU) or on the server (dotLLM)"
+							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
+						<option value="Local" selected="@(InferenceMode == AiInferenceMode.Local)" style="color: black;">Local</option>
+						<option value="Server" selected="@(InferenceMode == AiInferenceMode.Server)" style="color: black;">Server</option>
+					</select>
+					<select id="ai-model-select" @onchange="OnModelSelected" disabled="@IsBusy || IsServerInference" title="AI model (Auto picks the best that fits this device). Only used for local inference."
 							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
 						<option value="@AiModelCatalog.Auto" selected="@(SelectedModel == AiModelCatalog.Auto)" style="color: black;">Auto</option>
 						@foreach (var option in ModelOptions)
@@ -32,7 +38,7 @@
 					</select>
 					@if (!string.IsNullOrWhiteSpace(EffectiveModelLabel))
 					{
-						<span title="The model actually running on this device (a lighter fallback may be active)."
+						<span title="@EffectiveModelBadgeTitle"
 							  style="font-size: 12px; background-color: rgba(255,255,255,0.2); padding: 2px 6px; border-radius: 8px;">
 							@EffectiveModelLabel
 						</span>

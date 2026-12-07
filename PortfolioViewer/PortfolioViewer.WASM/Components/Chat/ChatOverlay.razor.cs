@@ -1,5 +1,6 @@
 using GhostfolioSidekick.AI.Agents;
 using GhostfolioSidekick.AI.Common;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Markdig;
 using Microsoft.AspNetCore.Components;
@@ -28,13 +29,21 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		private readonly AgentOrchestrator orchestrator;
 		private readonly AgentLogger agentLogger;
 		private readonly IAiModelSelector modelSelector;
+		private readonly IAiInferenceModeSelector inferenceModeSelector;
 		private string selectedModel = AiModelCatalog.Auto;
 		private string? effectiveModelId;
 
 		internal IReadOnlyList<AiModelOption> ModelOptions => AiModelCatalog.Options;
 		internal string SelectedModel => selectedModel;
 		internal bool IsBusy => IsBotTyping || lastProgress.Progress < 1;
-		internal string? EffectiveModelLabel => AiModelCatalog.Find(effectiveModelId)?.Label;
+		internal bool IsServerInference => inferenceModeSelector.Selected == AiInferenceMode.Server;
+		internal AiInferenceMode InferenceMode => inferenceModeSelector.Selected;
+
+		internal string? EffectiveModelLabel => IsServerInference ? effectiveModelId : AiModelCatalog.Find(effectiveModelId)?.Label;
+
+		internal string EffectiveModelBadgeTitle => IsServerInference
+			? "The model running on the server."
+			: "The model actually running on this device (a lighter fallback may be active).";
 
 		internal string CurrentAgentName => agentLogger.CurrentAgentName;
 
@@ -42,12 +51,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		private readonly MarkdownPipeline pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().Build();
 
-		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger, IAiModelSelector modelSelector)
+		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger, IAiModelSelector modelSelector, IAiInferenceModeSelector inferenceModeSelector)
 		{
 			orchestrator = agentOrchestrator;
 			this.agentLogger = agentLogger;
 			this.JS = JS;
 			this.modelSelector = modelSelector;
+			this.inferenceModeSelector = inferenceModeSelector;
 			progress.ProgressChanged += OnWebLlmInitialization;
 
 			// Subscribe to AgentLogger event
@@ -62,6 +72,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			{
 				modelSelectionLoaded = true;
 				selectedModel = await modelSelector.LoadSelectionAsync();
+				await inferenceModeSelector.LoadSelectionAsync();
 				StateHasChanged();
 			}
 		}
@@ -87,6 +98,39 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			if (!IsInitialized)
 			{
 				return; // the pending initial initialization will pick up the new ladder
+			}
+
+			try
+			{
+				await InitializeLlmAsync();
+			}
+			catch (Exception ex)
+			{
+				memory.Add(new ChatMessage(ChatRole.System, $"Error: {ex.Message}"));
+			}
+		}
+
+		private async Task OnInferenceModeSelected(ChangeEventArgs e)
+		{
+			if (!Enum.TryParse<AiInferenceMode>(e.Value?.ToString(), ignoreCase: true, out var mode))
+			{
+				return;
+			}
+
+			try
+			{
+				await inferenceModeSelector.SelectAsync(mode);
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"Failed to persist AI inference mode selection: {ex.Message}");
+			}
+
+			StateHasChanged(); // Refresh header — model dropdown visibility and badge depend on the mode
+
+			if (!IsInitialized)
+			{
+				return; // the pending initial initialization will pick up the new backend
 			}
 
 			try
