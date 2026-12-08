@@ -51,7 +51,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		internal string CurrentAgentFunction => agentLogger.CurrentAgentFunction;
 
-		private readonly MarkdownPipeline pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().Build();
+		// Model output is untrusted: DisableHtml escapes any raw HTML in the text instead of rendering it.
+		private readonly MarkdownPipeline pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().DisableHtml().Build();
 
 		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger, IAiModelSelector modelSelector, IAiInferenceModeSelector inferenceModeSelector)
 		{
