@@ -89,7 +89,7 @@ Otherwise answer normally.
 			if (!string.IsNullOrWhiteSpace(options?.Instructions) &&
 				!convertedMessages.Any(m => m.Role == ChatRole.System))
 			{
-				convertedMessages.Insert(0, new ChatMessage(ChatRole.System, options!.Instructions));
+				convertedMessages.Insert(0, new ChatMessage(ChatRole.System, options.Instructions));
 			}
 
 			if (ShouldAddFunctionPrompt(options))
@@ -150,10 +150,7 @@ Otherwise answer normally.
 			return [.. system, .. window];
 		}
 
-		private static bool ShouldAddFunctionPrompt(ChatOptions? options)
-		{
-			return options?.Tools?.Any() == true;
-		}
+		private static bool ShouldAddFunctionPrompt(ChatOptions? options) => HasTools(options);
 
 		private static ChatMessage CreateFunctionPromptMessage(ChatOptions options)
 		{
@@ -185,10 +182,7 @@ Otherwise answer normally.
 			return functionDefinitions.ToString();
 		}
 
-		public static bool HasTools(ChatOptions? options)
-		{
-			return options?.Tools?.Any() ?? false;
-		}
+		public static bool HasTools(ChatOptions? options) => options?.Tools is { Count: > 0 };
 
 		/// <summary>
 		/// Turns the accumulated stream text into final updates: either parsed tool calls (handed to the MAF

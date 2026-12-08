@@ -29,7 +29,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 				s.GetRequiredService<IAiModelSelector>()
 			));
 
-			services.AddSingleton<IAiInferenceModeSelector>(s => new AiInferenceModeSelector(s.GetRequiredService<IJSRuntime>()));
+			services.AddSingleton<IAiInferenceModeSelector>(s => new AiInferenceModeSelector(
+				s.GetRequiredService<IJSRuntime>(),
+				s.GetRequiredService<ILogger<AiInferenceModeSelector>>()
+			));
 
 			// The router picks the backend from the user's selection; both backends are always linked.
 			services.AddSingleton<ICustomChatClient>((s) => new ChatClientRouter(

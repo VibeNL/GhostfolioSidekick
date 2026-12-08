@@ -125,10 +125,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 			private async Task WriteEvent(string name, object? payload)
 			{
 				var data = payload is null ? "{}" : JsonSerializer.Serialize(payload);
-				await _gate.WaitAsync().ConfigureAwait(false);
+					await _gate.WaitAsync(_context.RequestAborted).ConfigureAwait(false);
 				try
 				{
-					await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n").ConfigureAwait(false);
+						await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n", _context.RequestAborted).ConfigureAwait(false);
 				}
 				finally
 				{

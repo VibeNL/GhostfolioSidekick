@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
@@ -19,7 +20,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 		Task SelectAsync(AiInferenceMode mode);
 	}
 
-	public class AiInferenceModeSelector(IJSRuntime jsRuntime) : IAiInferenceModeSelector
+	public class AiInferenceModeSelector(IJSRuntime jsRuntime, ILogger<AiInferenceModeSelector> logger) : IAiInferenceModeSelector
 	{
 		private const string StorageKey = "ghostfolioSidekick.aiInferenceMode";
 
@@ -42,9 +43,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 			{
 				await jsRuntime.InvokeVoidAsync("localStorage.setItem", StorageKey, mode.ToString());
 			}
-			catch (Exception)
+			catch (Exception ex)
 			{
-				throw;
+				logger.LogWarning(ex, "Could not persist AI inference mode to localStorage; the selection applies for this session only");
 			}
 		}
 

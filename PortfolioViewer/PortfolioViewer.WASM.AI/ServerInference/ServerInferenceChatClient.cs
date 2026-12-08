@@ -204,7 +204,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 				}
 
 				// Nothing loaded yet (bare server): report the model that initialization will select.
-				return string.IsNullOrEmpty(state.Loaded) ? AiModelCatalog.ResolveForServer(modelSelector.SelectedId).GgufFile : state.Loaded!;
+				return string.IsNullOrEmpty(state.Loaded) ? AiModelCatalog.ResolveForServer(modelSelector.SelectedId).GgufFile : state.Loaded;
 			}
 			catch (Exception ex) when (ex is HttpRequestException or JsonException)
 			{

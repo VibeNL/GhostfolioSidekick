@@ -1,6 +1,8 @@
 using AwesomeAssertions;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference;
+using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
+using Moq;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 {
@@ -9,10 +11,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 	/// </summary>
 	public class AiInferenceModeSelectorTests
 	{
+		private readonly Mock<ILogger<AiInferenceModeSelector>> _logger = new();
+
 		[Fact]
 		public async Task LoadSelectionAsync_NoStoredValue_ReturnsLocal()
 		{
-			var selector = new AiInferenceModeSelector(new FakeJsRuntime());
+			var selector = new AiInferenceModeSelector(new FakeJsRuntime(), _logger.Object);
 
 			var mode = await selector.LoadSelectionAsync();
 
@@ -24,7 +28,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 		{
 			var js = new FakeJsRuntime { StoredValue = "Server" };
 
-			var mode = await new AiInferenceModeSelector(js).LoadSelectionAsync();
+			var mode = await new AiInferenceModeSelector(js, _logger.Object).LoadSelectionAsync();
 
 			mode.Should().Be(AiInferenceMode.Server);
 		}
@@ -34,7 +38,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 		{
 			var js = new FakeJsRuntime { StoredValue = "garbage" };
 
-			var mode = await new AiInferenceModeSelector(js).LoadSelectionAsync();
+			var mode = await new AiInferenceModeSelector(js, _logger.Object).LoadSelectionAsync();
 
 			mode.Should().Be(AiInferenceMode.Local);
 		}
@@ -43,7 +47,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 		public async Task SelectAsync_ShouldPersistSelection()
 		{
 			var js = new FakeJsRuntime();
-			var selector = new AiInferenceModeSelector(js);
+			var selector = new AiInferenceModeSelector(js, _logger.Object);
 
 			await selector.SelectAsync(AiInferenceMode.Server);
 

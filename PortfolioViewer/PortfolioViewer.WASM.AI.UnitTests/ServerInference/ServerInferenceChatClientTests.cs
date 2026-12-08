@@ -190,7 +190,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		private static string SelectSse(params (string Event, string Data)[] events) =>
 			string.Join("", events.Select(e => $"event: {e.Event}\ndata: {e.Data}\n\n"));
 
-		private static async Task<List<ChatResponseUpdate>> CollectAsync(ICustomChatClient client, List<ChatMessage> messages, ChatOptions? options)
+		private static async Task<List<ChatResponseUpdate>> CollectAsync(ServerInferenceChatClient client, List<ChatMessage> messages, ChatOptions? options)
 		{
 			var updates = new List<ChatResponseUpdate>();
 			await foreach (var update in client.GetStreamingResponseAsync(messages, options))

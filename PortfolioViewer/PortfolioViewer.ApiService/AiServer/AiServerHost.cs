@@ -29,7 +29,7 @@ public static class AiServerHost
 			var state = ServerStartup.CreateBareState(new ServerOptions { Model = "", Device = options.Device });
 
 			sw.Stop();
-			logger.LogInformation("dotLLM inference server started in {ElapsedMs} ms", (long)sw.ElapsedMilliseconds);
+			logger.LogInformation("dotLLM inference server started in {ElapsedMs} ms", sw.ElapsedMilliseconds);
 			return state;
 		}
 		catch (Exception ex)
