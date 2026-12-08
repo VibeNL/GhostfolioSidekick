@@ -25,7 +25,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 
 			services.AddSingleton<ServerInferenceChatClient>(s => new ServerInferenceChatClient(
 				s.GetRequiredService<IHttpClientFactory>().CreateClient(string.Empty),
-				s.GetRequiredService<ILogger<ServerInferenceChatClient>>()
+				s.GetRequiredService<ILogger<ServerInferenceChatClient>>(),
+				s.GetRequiredService<IAiModelSelector>()
 			));
 
 			services.AddSingleton<IAiInferenceModeSelector>(s => new AiInferenceModeSelector(s.GetRequiredService<IJSRuntime>()));

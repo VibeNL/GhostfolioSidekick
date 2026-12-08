@@ -28,7 +28,7 @@
 						<option value="Local" selected="@(InferenceMode == AiInferenceMode.Local)" style="color: black;">Local</option>
 						<option value="Server" selected="@(InferenceMode == AiInferenceMode.Server)" style="color: black;">Server</option>
 					</select>
-					<select id="ai-model-select" @onchange="OnModelSelected" disabled="@IsBusy || IsServerInference" title="AI model (Auto picks the best that fits this device). Only used for local inference."
+					<select id="ai-model-select" @onchange="OnModelSelected" disabled="@IsBusy" title="AI model (Auto picks the best that fits this device; on the server it runs the lightest model)."
 							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
 						<option value="@AiModelCatalog.Auto" selected="@(SelectedModel == AiModelCatalog.Auto)" style="color: black;">Auto</option>
 						@foreach (var option in ModelOptions)

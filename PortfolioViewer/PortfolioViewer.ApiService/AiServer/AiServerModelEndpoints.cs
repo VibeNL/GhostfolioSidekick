@@ -1,0 +1,137 @@
+using DotLLM.HuggingFace;
+using DotLLM.Server;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+
+namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
+{
+	/// <summary>
+	/// Model management endpoints for the dotLLM server: reports which model is loaded and which GGUF files are already
+	/// downloaded, and selects a model (downloading it when missing) with progress streamed as SSE.
+	/// </summary>
+	public static class AiServerModelEndpoints
+	{
+		private static readonly SemaphoreSlim SelectGate = new(1, 1);
+
+		/// <summary>Maps the AI server model management endpoints onto the API service.</summary>
+		public static void MapAiServerModelEndpoints(this WebApplication app)
+		{
+			app.MapGet("/v1/models/state", (ServerState state) => Results.Json(new
+			{
+				loaded = AiServerModels.LoadedGgufFile(state),
+				downloaded = HuggingFaceDownloader.ListLocalModels()
+					.Select(m => Path.GetFileName(m.FullPath))
+					.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+					.ToList()
+			}));
+
+			app.MapPost("/v1/models/select", async (HttpContext context, ServerState state, ILogger logger) =>
+			{
+				var request = await context.Request.ReadFromJsonAsync<SelectModelRequest>(cancellationToken: context.RequestAborted);
+				if (request is null || string.IsNullOrWhiteSpace(request.Repo) || string.IsNullOrWhiteSpace(request.File))
+					return Results.BadRequest();
+
+				context.Response.ContentType = "text/event-stream";
+				context.Response.Headers.CacheControl = "no-cache";
+
+				var sse = new SseStreamWriter(context);
+				await sse.WriteEventAsync("started", null);
+
+				try
+				{
+					await SelectGate.WaitAsync(context.RequestAborted);
+					try
+					{
+						if (request.File.Equals(AiServerModels.LoadedGgufFile(state), StringComparison.OrdinalIgnoreCase))
+						{
+							await sse.WriteEventAsync("loaded", new { file = request.File });
+							return Results.Empty;
+						}
+
+						string modelPath;
+						try
+						{
+							modelPath = await Task.Run(() => AiServerModels.EnsureDownloadedAsync(request.Repo, request.File, logger, progress: sse), context.RequestAborted);
+						}
+						catch (Exception ex) when (ex is not OperationCanceledException)
+						{
+							logger.LogError(ex, "AI server model download failed for {Repo}/{File}", request.Repo, request.File);
+							await sse.WriteEventAsync("error", new { message = $"Model download failed: {ex.Message}" });
+							return Results.Empty;
+						}
+
+						await sse.WriteEventAsync("progress", new { phase = "load" });
+						try
+						{
+							await AiServerModels.SwapModelAsync(state, modelPath, context.RequestAborted);
+						}
+						catch (Exception ex) when (ex is not OperationCanceledException)
+						{
+							logger.LogError(ex, "AI server model load failed for {File}", request.File);
+							await sse.WriteEventAsync("error", new { message = $"Failed to load model: {ex.Message}" });
+							return Results.Empty;
+						}
+
+						await sse.WriteEventAsync("loaded", new { file = request.File });
+					}
+					finally
+					{
+						SelectGate.Release();
+					}
+				}
+				catch (OperationCanceledException)
+				{
+					// Client went away; nothing to report.
+				}
+
+				return Results.Empty;
+			});
+		}
+
+		private sealed record SelectModelRequest(string Repo, string File);
+
+		/// <summary>
+		/// Writes SSE events for the model selection stream and reports download progress as percent-bucketed events.
+		/// All writes are serialized so events never interleave.
+		/// </summary>
+		private sealed class SseStreamWriter : IProgress<(long BytesDownloaded, long? TotalBytes)>
+		{
+			private readonly SemaphoreSlim _gate = new(1, 1);
+			private readonly HttpContext _context;
+			private int _lastBucket;
+
+			public SseStreamWriter(HttpContext context) => _context = context;
+
+			public void Report((long BytesDownloaded, long? TotalBytes) value)
+			{
+				var (bytes, total) = value;
+				if (total is null or <= 0)
+					return;
+
+				var bucket = (int)(bytes * 20 / total.Value); // one event per 5%
+				if (bucket <= _lastBucket)
+					return;
+				_lastBucket = bucket;
+
+				WriteEvent("progress", new { phase = "download", percent = bucket * 5 }).GetAwaiter().GetResult();
+			}
+
+			public async Task WriteEventAsync(string name, object? payload) => await WriteEvent(name, payload);
+
+			private async Task WriteEvent(string name, object? payload)
+			{
+				var data = payload is null ? "{}" : JsonSerializer.Serialize(payload);
+				await _gate.WaitAsync().ConfigureAwait(false);
+				try
+				{
+					await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n").ConfigureAwait(false);
+				}
+				finally
+				{
+					_gate.Release();
+				}
+			}
+		}
+	}
+}

@@ -39,7 +39,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		internal bool IsServerInference => inferenceModeSelector.Selected == AiInferenceMode.Server;
 		internal AiInferenceMode InferenceMode => inferenceModeSelector.Selected;
 
-		internal string? EffectiveModelLabel => IsServerInference ? effectiveModelId : AiModelCatalog.Find(effectiveModelId)?.Label;
+		internal string? EffectiveModelLabel => IsServerInference
+			? AiModelCatalog.FindByGgufFile(effectiveModelId)?.Label ?? effectiveModelId
+			: AiModelCatalog.Find(effectiveModelId)?.Label;
 
 		internal string EffectiveModelBadgeTitle => IsServerInference
 			? "The model running on the server."

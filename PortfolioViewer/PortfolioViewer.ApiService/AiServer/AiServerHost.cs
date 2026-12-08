@@ -1,72 +1,41 @@
-using DotLLM.HuggingFace;
 using DotLLM.Server;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
+using System.Diagnostics;
 
-namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
+namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
+
+/// <summary>
+/// Hosts a dotLLM inference server inside the API service process so that clients without WebGPU support
+/// (mobile browsers, weaker hardware) can run AI chat on the server.
+/// The server starts bare: models are downloaded and loaded on demand when a client selects one
+/// (<see cref="AiServerModelEndpoints"/>).
+/// </summary>
+public static class AiServerHost
 {
 	/// <summary>
-	/// Starts the server-side LLM inference (dotLLM) at startup.
+	/// Starts the dotLLM inference server in bare mode (no model loaded at boot, no download).
+	/// Returns null when startup fails; AI chat is then unavailable.
 	/// </summary>
-	public static class AiServerHost
+	public static ServerState? TryStart(IConfiguration configuration, ILogger logger)
 	{
-		/// <summary>
-		/// Loads the configured model and returns a ready-to-serve state, or null on failure.
-		/// Never throws: failures are logged as critical so the rest of the service keeps running without inference.
-		/// </summary>
-		public static ServerState? TryStart(IConfiguration configuration, ILogger logger)
+		try
 		{
-			var options = new AiServerOptions();
-			configuration.GetSection(AiServerOptions.SectionName).Bind(options);
+			var options = configuration.GetSection(AiServerOptions.SectionName).Get<AiServerOptions>() ?? new AiServerOptions();
 
-			try
-			{
-				var modelPath = EnsureModelDownloaded(options, logger);
-				logger.LogInformation("Loading AI server model from {ModelPath}", modelPath);
+			logger.LogInformation("Starting dotLLM inference server (device: {Device}); models are downloaded on demand", options.Device);
+			var sw = Stopwatch.StartNew();
 
-				var state = ServerStartup.LoadModel(modelPath, new ServerOptions
-				{
-					Model = modelPath,
-					Device = options.Device,
-					ModelId = Path.GetFileNameWithoutExtension(options.ModelFile),
-				});
+			// Bare start: no model is loaded at boot (empty Model, like dotLLM's own CLI). Clients select a model and the server downloads it when missing.
+			var state = ServerStartup.CreateBareState(new ServerOptions { Model = "", Device = options.Device });
 
-				logger.LogInformation("AI server ready: OpenAI-compatible endpoints mapped under /v1");
-				return state;
-			}
-			catch (Exception ex)
-			{
-				logger.LogCritical(ex, "Failed to start AI server; continuing without server-side inference");
-				return null;
-			}
+			sw.Stop();
+			logger.LogInformation("dotLLM inference server started in {ElapsedMs} ms", (long)sw.ElapsedMilliseconds);
+			return state;
 		}
-
-		private static string EnsureModelDownloaded(AiServerOptions options, ILogger logger)
+		catch (Exception ex)
 		{
-			var modelsDir = HuggingFaceDownloader.DefaultModelsDirectory;
-			var repoDir = Path.Combine(modelsDir, options.ModelRepo.Replace('/', Path.DirectorySeparatorChar));
-			var modelPath = Path.Combine(repoDir, options.ModelFile);
-
-			if (File.Exists(modelPath))
-				return modelPath;
-
-			logger.LogInformation("Downloading AI server model {ModelFile} from {ModelRepo}", options.ModelFile, options.ModelRepo);
-
-			// dotLLM's downloader always re-downloads, so only call it when the file is missing.
-			var lastLoggedBucket = -1;
-			var progress = new Progress<(long bytesDownloaded, long? totalBytes)>(p =>
-			{
-				if (p.Item2 is > 0)
-				{
-					var bucket = (int)(p.Item1 * 20 / p.Item2.Value); // log every 5%
-					var previous = Interlocked.Exchange(ref lastLoggedBucket, bucket);
-					if (previous < bucket)
-						logger.LogInformation("AI server model download: {Percent}%", bucket * 5);
-				}
-			});
-
-			using var downloader = new HuggingFaceDownloader();
-			return downloader.DownloadFileAsync(options.ModelRepo, options.ModelFile, progress: progress).GetAwaiter().GetResult();
+			logger.LogError(ex, "Failed to start dotLLM inference server");
+			return null;
 		}
 	}
 }

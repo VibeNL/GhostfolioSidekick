@@ -3,6 +3,8 @@ using System.Text.Json;
 using AwesomeAssertions;
 using GhostfolioSidekick.AI.Common;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -90,14 +92,25 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		}
 
 		[Fact]
-		public async Task GetLoadedModelAsync_ReturnsFirstModelId()
+		public async Task GetLoadedModelAsync_ReturnsLoadedFile()
 		{
 			var handler = new FakeHttpMessageHandler();
-			handler.Enqueue("""{"data":[{"id":"Qwen3-0.6B-Q4_0.gguf"}]}""");
+			handler.Enqueue("""{"loaded":"Qwen3-0.6B-Q4_0.gguf","downloaded":["Qwen3-0.6B-Q4_0.gguf"]}""");
 
 			var model = await CreateClient(handler).GetLoadedModelAsync();
 
 			model.Should().Be("Qwen3-0.6B-Q4_0.gguf");
+		}
+
+		[Fact]
+		public async Task GetLoadedModelAsync_NothingLoaded_ReturnsResolvedSelection()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"loaded":null,"downloaded":[]}""");
+
+			var model = await CreateClient(handler).GetLoadedModelAsync();
+
+			model.Should().Be("Qwen3-4B-Q4_K_M.gguf"); // default selector resolves to the 4B option
 		}
 
 		[Fact]
@@ -112,26 +125,43 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		}
 
 		[Fact]
-		public async Task GetLoadedModelAsync_EmptyData_ReturnsNull()
+		public async Task InitializeAsync_ModelAlreadyLoaded_ReportsProgress()
 		{
 			var handler = new FakeHttpMessageHandler();
-			handler.Enqueue("""{"data":[]}""");
-
-			var model = await CreateClient(handler).GetLoadedModelAsync();
-
-			model.Should().BeNull();
-		}
-
-		[Fact]
-		public async Task InitializeAsync_EndpointReady_ReportsProgress()
-		{
-			var handler = new FakeHttpMessageHandler();
-			handler.Enqueue("""{"data":[{"id":"m"}]}""");
+			handler.Enqueue("""{"loaded":"Qwen3-4B-Q4_K_M.gguf","downloaded":["Qwen3-4B-Q4_K_M.gguf"]}""");
 			var progress = new ProgressRecorder();
 
 			await CreateClient(handler).InitializeAsync(progress);
 
-			progress.Reports.Select(r => r.Progress).Should().Equal(0, 100);
+			progress.Reports.Select(r => r.Progress).Should().Equal(0.0, 1.0);
+		}
+
+		[Fact]
+		public async Task InitializeAsync_ModelNotLoaded_DownloadsAndLoads()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"loaded":null,"downloaded":[]}""");
+			handler.Enqueue(SelectSse(("started", "{}"), ("progress", """{"phase":"download","percent":50}"""), ("progress", """{"phase":"load"}"""), ("loaded", """{"file":"Qwen3-0.6B-Q4_0.gguf"}""")));
+			var progress = new ProgressRecorder();
+
+			await CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(progress);
+
+			handler.RequestBodies.Last().Should()
+				.Contain("ggml-org/Qwen3-0.6B-GGUF")
+				.And.Contain("Qwen3-0.6B-Q4_0.gguf");
+			progress.Reports.Should().Contain(p => p.Message.Contains("Downloading model"));
+			progress.Reports.Select(r => r.Progress).Last().Should().Be(1.0);
+		}
+
+		[Fact]
+		public async Task InitializeAsync_SelectFails_Throws()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"loaded":null,"downloaded":[]}""");
+			handler.Enqueue(SelectSse(("started", "{}"), ("error", """{"message":"boom"}""")));
+
+			var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(new ProgressRecorder()));
+			ex.Message.Should().Contain("boom");
 		}
 
 		[Fact]
@@ -154,8 +184,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			clone.ChatMode.Should().Be(ChatMode.FunctionCalling);
 		}
 
-		private ServerInferenceChatClient CreateClient(FakeHttpMessageHandler handler) =>
-			new(new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") }, _logger.Object);
+		private ServerInferenceChatClient CreateClient(FakeHttpMessageHandler handler, IAiModelSelector? selector = null) =>
+			new(new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") }, _logger.Object, selector ?? new TestAiModelSelector());
+
+		private static string SelectSse(params (string Event, string Data)[] events) =>
+			string.Join("", events.Select(e => $"event: {e.Event}\ndata: {e.Data}\n\n"));
 
 		private static async Task<List<ChatResponseUpdate>> CollectAsync(ICustomChatClient client, List<ChatMessage> messages, ChatOptions? options)
 		{

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using GhostfolioSidekick.AI.Common;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.ToolCalling;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
@@ -13,10 +14,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 	/// Chat client that streams completions from the server-hosted dotLLM endpoint (OpenAI-compatible API).
 	/// Tool calling uses the same prompt-based envelope as the WebLLM client, so both backends behave identically.
 	/// </summary>
-	public sealed class ServerInferenceChatClient(HttpClient httpClient, ILogger<ServerInferenceChatClient> logger) : ICustomChatClient
+	public sealed class ServerInferenceChatClient(HttpClient httpClient, ILogger<ServerInferenceChatClient> logger, IAiModelSelector modelSelector) : ICustomChatClient
 	{
 		private const string ChatCompletionsPath = "v1/chat/completions";
-		private const string ModelsPath = "v1/models";
+		private const string ModelsStatePath = "v1/models/state";
+		private const string ModelsSelectPath = "v1/models/select";
+
+		private static readonly JsonSerializerOptions JsonObject = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
@@ -153,20 +157,32 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 
 		public async Task InitializeAsync(IProgress<InitializeProgress> OnProgress)
 		{
-			OnProgress.Report(new InitializeProgress(0, "Checking server inference endpoint"));
+			OnProgress.Report(new InitializeProgress(0.0, "Checking server inference endpoint"));
 			try
 			{
-				using var response = await httpClient.GetAsync(ModelsPath);
+				using var response = await httpClient.GetAsync(ModelsStatePath);
 				if (!response.IsSuccessStatusCode)
 				{
 					throw new InvalidOperationException($"Server inference endpoint is not ready (status {(int)response.StatusCode})");
 				}
 
-				OnProgress.Report(new InitializeProgress(100, "Server inference ready"));
+				var state = await response.Content.ReadFromJsonAsync<ModelsState>(JsonObject);
+				if (state is null)
+				{
+					throw new InvalidOperationException("Server inference returned an invalid model state.");
+				}
+
+				var option = AiModelCatalog.ResolveForServer(modelSelector.SelectedId);
+				if (!string.Equals(state.Loaded, option.GgufFile, StringComparison.OrdinalIgnoreCase))
+				{
+					await EnsureModelSelectedAsync(option, OnProgress);
+				}
+
+				OnProgress.Report(new InitializeProgress(1.0, "Server inference ready"));
 			}
 			catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
 			{
-				logger.LogError(ex, "Failed to reach server inference endpoint");
+				logger.LogError(ex, "Failed to initialize server inference");
 				throw;
 			}
 		}
@@ -175,32 +191,103 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 		{
 			try
 			{
-				using var response = await httpClient.GetAsync(ModelsPath);
+				using var response = await httpClient.GetAsync(ModelsStatePath);
 				if (!response.IsSuccessStatusCode)
 				{
 					return null;
 				}
 
-				var body = await response.Content.ReadAsStringAsync();
-				using var document = JsonDocument.Parse(body);
-				if (document.RootElement.TryGetProperty("data", out var data) &&
-					data.ValueKind == JsonValueKind.Array)
+				var state = await response.Content.ReadFromJsonAsync<ModelsState>(JsonObject);
+				if (state is null)
 				{
-					foreach (var model in data.EnumerateArray())
-					{
-						return model.TryGetProperty("id", out var id) ? id.GetString() : null;
-					}
+					return null;
 				}
+
+				// Nothing loaded yet (bare server): report the model that initialization will select.
+				return string.IsNullOrEmpty(state.Loaded) ? AiModelCatalog.ResolveForServer(modelSelector.SelectedId).GgufFile : state.Loaded!;
 			}
 			catch (Exception ex) when (ex is HttpRequestException or JsonException)
 			{
-				logger.LogWarning(ex, "Failed to query server inference models");
+				logger.LogWarning(ex, "Failed to query server inference model state");
+				return null;
 			}
-
-			return null;
 		}
 
-		public ICustomChatClient Clone() => new ServerInferenceChatClient(httpClient, logger) { ChatMode = ChatMode };
+		private async Task EnsureModelSelectedAsync(AiModelOption option, IProgress<InitializeProgress> OnProgress)
+		{
+			OnProgress.Report(new InitializeProgress(0.05, $"Selecting {option.GgufFile} on the server"));
+
+			using var request = new HttpRequestMessage(HttpMethod.Post, ModelsSelectPath)
+			{
+				Content = JsonContent.Create(new SelectModelRequest(option.GgufRepo, option.GgufFile), typeof(SelectModelRequest), null, JsonObject)
+			};
+			using var response = await httpClient.SendAsync(request);
+			if (!response.IsSuccessStatusCode)
+			{
+				throw new InvalidOperationException($"Failed to select model on the server (status {(int)response.StatusCode})");
+			}
+
+			await using var stream = await response.Content.ReadAsStreamAsync();
+			using var reader = new StreamReader(stream, Encoding.UTF8);
+
+			string? line;
+			var currentEvent = "message";
+			while ((line = await reader.ReadLineAsync()) != null)
+			{
+				if (line.StartsWith("event:", StringComparison.Ordinal))
+				{
+					currentEvent = line["event:".Length..].Trim();
+					continue;
+				}
+
+				if (!line.StartsWith("data:", StringComparison.Ordinal))
+				{
+					continue;
+				}
+
+				var data = line["data:".Length..].Trim();
+				switch (currentEvent)
+				{
+					case "progress":
+						ReportProgress(data, OnProgress);
+						break;
+					case "loaded":
+						return;
+					case "error":
+						var error = JsonSerializer.Deserialize<ErrorPayload>(data, JsonObject);
+						throw new InvalidOperationException(error?.Message ?? "Model selection failed on the server.");
+				}
+
+				currentEvent = "message"; // SSE: a data line ends the event.
+			}
+
+			throw new InvalidOperationException("Server closed the model selection stream before reporting a result.");
+		}
+
+		private static void ReportProgress(string data, IProgress<InitializeProgress> OnProgress)
+		{
+			var progress = JsonSerializer.Deserialize<SelectProgress>(data, JsonObject);
+			if (progress is null)
+			{
+				return;
+			}
+
+			if (progress.Phase == "load")
+			{
+				OnProgress.Report(new InitializeProgress(0.90, "Loading model on the server"));
+			}
+			else if (progress.Phase == "download" && progress.Percent.HasValue)
+			{
+				OnProgress.Report(new InitializeProgress(0.05 + progress.Percent.Value * 0.75 / 100.0, $"Downloading model: {progress.Percent.Value}%"));
+			}
+		}
+
+		private sealed record ModelsState(string? Loaded, List<string>? Downloaded);
+		private sealed record SelectModelRequest(string Repo, string File);
+		private sealed record SelectProgress(string? Phase, int? Percent);
+		private sealed record ErrorPayload(string? Message);
+
+		public ICustomChatClient Clone() => new ServerInferenceChatClient(httpClient, logger, modelSelector) { ChatMode = ChatMode };
 
 		public void Dispose()
 		{

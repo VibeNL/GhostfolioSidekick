@@ -72,5 +72,36 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			AiModelCatalog.IsKnown("not-a-model").Should().BeFalse();
 			AiModelCatalog.IsKnown(null).Should().BeFalse();
 		}
+
+		[Fact]
+		public void ResolveForServer_ExplicitSelection_IsHonored()
+		{
+			AiModelCatalog.ResolveForServer("Qwen3-1.7B-q4f32_1-MLC").Should().Be(AiModelCatalog.Options[1]);
+		}
+
+		[Fact]
+		public void ResolveForServer_AutoOrUnknown_FallsBackToLightest()
+		{
+			AiModelCatalog.ResolveForServer(AiModelCatalog.Auto).Should().Be(AiModelCatalog.Options[^1]);
+			AiModelCatalog.ResolveForServer("not-a-model").Should().Be(AiModelCatalog.Options[^1]);
+			AiModelCatalog.ResolveForServer(null).Should().Be(AiModelCatalog.Options[^1]);
+		}
+
+		[Fact]
+		public void FindByGgufFile_MatchesCaseInsensitive()
+		{
+			AiModelCatalog.FindByGgufFile("qwen3-4b-q4_k_m.gguf").Should().Be(AiModelCatalog.Options[0]);
+			AiModelCatalog.FindByGgufFile(null).Should().BeNull();
+			AiModelCatalog.FindByGgufFile("nope.gguf").Should().BeNull();
+		}
+
+		[Fact]
+		public void Options_HaveDistinctGgufFiles()
+		{
+			var files = AiModelCatalog.Options.Select(o => o.GgufFile).ToList();
+
+			files.Should().HaveCount(3);
+			files.Distinct(StringComparer.OrdinalIgnoreCase).Should().HaveCount(3);
+		}
 	}
 }

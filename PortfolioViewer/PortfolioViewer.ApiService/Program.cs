@@ -126,9 +126,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
 
-			// OpenAI-compatible inference endpoints (/v1/chat/completions, /v1/models, ...) when the AI server started.
+			// OpenAI-compatible inference endpoints (/v1/chat/completions, /v1/models, ...) plus model management when the AI server started.
 			if (aiServerState is not null)
+			{
 				app.MapDotLLMEndpoints(serveUi: false);
+				app.MapAiServerModelEndpoints();
+			}
 
 			app.MapDefaultEndpoints();
 
