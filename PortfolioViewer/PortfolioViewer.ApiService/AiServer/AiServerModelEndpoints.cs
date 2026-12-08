@@ -2,6 +2,7 @@ using DotLLM.HuggingFace;
 using DotLLM.Server;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
@@ -17,6 +18,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 		/// <summary>Maps the AI server model management endpoints onto the API service.</summary>
 		public static void MapAiServerModelEndpoints(this WebApplication app)
 		{
+			var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer");
+
 			app.MapGet("/v1/models/state", (ServerState state) => Results.Json(new
 			{
 				loaded = AiServerModels.LoadedGgufFile(state),
@@ -26,7 +29,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 					.ToList()
 			}));
 
-			app.MapPost("/v1/models/select", async (HttpContext context, ServerState state, ILogger logger) =>
+			app.MapPost("/v1/models/select", async (HttpContext context, ServerState state) =>
 			{
 				var request = await context.Request.ReadFromJsonAsync<SelectModelRequest>(cancellationToken: context.RequestAborted);
 				if (request is null || string.IsNullOrWhiteSpace(request.Repo) || string.IsNullOrWhiteSpace(request.File))

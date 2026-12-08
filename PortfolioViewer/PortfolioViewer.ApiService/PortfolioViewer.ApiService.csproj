@@ -29,6 +29,13 @@
 		<PackageReference Include="Grpc.AspNetCore.Web" />
 	</ItemGroup>
 
+	<!-- The AiServer folder hosts the dotLLM inference server. Its startup path runs in-process during the UI tests but cannot be covered by unit tests, so it is excluded from coverage like the WASM client. -->
+	<ItemGroup>
+		<SonarQubeSetting Include="sonar.coverage.exclusions">
+			<Value>**/AiServer/**</Value>
+		</SonarQubeSetting>
+	</ItemGroup>
+
 	<ItemGroup>
 		<Protobuf Include="Protos\sync.proto" GrpcServices="Server" />
 	</ItemGroup>
