@@ -15,7 +15,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 
 		private IJSObjectReference? module;
 
-		private IDisposable? interopReference; // passed to the JS side for progress reporting; disposed with this client
+		private DotNetObjectReference<InteropInstance>? interopReference; // passed to the JS side for progress reporting; disposed with this client
 
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
@@ -233,7 +233,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 					reference,
 					cancellationToken);
 
-				// The final JS report ("Finish loading on WebGPU") races this promise resolution through the interop channel;
+				// The final JS report ("Finish loading on WebGPU") races this promise resolution through the interop channel
 				// report completion ourselves so the UI always leaves the loading state.
 				OnProgress.Report(new InitializeProgress(1, "Ready"));
 			}
