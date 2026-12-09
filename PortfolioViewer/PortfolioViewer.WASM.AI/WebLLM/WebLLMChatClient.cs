@@ -232,6 +232,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 					models,
 					reference,
 					cancellationToken);
+
+				// The final JS report ("Finish loading on WebGPU") races this promise resolution through the interop channel;
+				// report completion ourselves so the UI always leaves the loading state.
+				OnProgress.Report(new InitializeProgress(1, "Ready"));
 			}
 			catch (Exception ex)
 			{

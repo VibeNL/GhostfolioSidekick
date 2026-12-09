@@ -19,6 +19,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		private string CurrentMessage = "";
 		private bool IsBotTyping;
 		private bool IsInitialized; // Flag to track initialization
+		private bool initializing;  // An initialization is in flight (prevents concurrent runs)
+		private string? initError;   // Last initialization failure, shown instead of the loading indicator
 		private bool wakeLockActive; // Track wake lock status
 
 		private readonly Progress<InitializeProgress> progress = new();
@@ -37,7 +39,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		internal IReadOnlyList<AiModelOption> ModelOptions => AiModelCatalog.Options;
 		internal string SelectedModel => selectedModel;
-		internal bool IsBusy => IsBotTyping || lastProgress.Progress < 1;
+		internal bool IsBusy => IsBotTyping || (initError == null && lastProgress.Progress < 1);
 		internal bool IsServerInference => inferenceModeSelector.Selected == AiInferenceMode.Server;
 		internal AiInferenceMode InferenceMode => inferenceModeSelector.Selected;
 
@@ -102,17 +104,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 			if (!IsInitialized)
 			{
-				return; // the pending initial initialization will pick up the new ladder
+				_ = InitializeLlmAsync(); // start or retry initialization with the new ladder
+				return;
 			}
 
-			try
-			{
-				await InitializeLlmAsync();
-			}
-			catch (Exception ex)
-			{
-				memory.Add(new ChatMessage(ChatRole.System, $"Error: {ex.Message}"));
-			}
+			await InitializeLlmAsync();
 		}
 
 		private async Task OnInferenceModeSelected(ChangeEventArgs e)
@@ -135,17 +131,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 			if (!IsInitialized)
 			{
-				return; // the pending initial initialization will pick up the new backend
+				_ = InitializeLlmAsync(); // start or retry initialization with the new backend
+				return;
 			}
 
-			try
-			{
-				await InitializeLlmAsync();
-			}
-			catch (Exception ex)
-			{
-				memory.Add(new ChatMessage(ChatRole.System, $"Error: {ex.Message}"));
-			}
+			await InitializeLlmAsync();
 		}
 
 		private void ClearChat()
@@ -164,9 +154,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 				// Request wake lock when chat is opened
 				await RequestWakeLock();
 
-				if (!IsInitialized)
+				if (!IsInitialized && !initializing)
 				{
-					IsInitialized = true; // Set to true to prevent re-initialization
 					_ = InitializeLlmAsync();
 				}
 			}
@@ -212,18 +201,36 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		private async Task InitializeLlmAsync()
 		{
+			if (initializing)
+			{
+				return; // an initialization is already in flight
+			}
+
+			initializing = true;
+			initError = null;
+			StateHasChanged();
+
 			try
 			{
 				await orchestrator.InitializeAsync(progress);
+				IsInitialized = true;
 				await RefreshEffectiveModelAsync();
-				StateHasChanged();
 			}
 			catch (Exception e)
 			{
+				// Surface the failure in the overlay instead of leaving it on "Loading assistant..." forever.
 				Console.WriteLine(e.Message);
-				throw;
+				IsInitialized = false; // allow a retry when the chat is reopened or the selection changes
+				initError = e.Message;
+			}
+			finally
+			{
+				initializing = false;
+				StateHasChanged();
 			}
 		}
+
+		private void RetryInitialization() => _ = InitializeLlmAsync();
 
 		private async Task RefreshEffectiveModelAsync()
 		{
