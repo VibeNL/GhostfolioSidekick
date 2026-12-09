@@ -227,11 +227,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 				var reference = DotNetObjectReference.Create(interopInstance);
 				interopReference?.Dispose(); // a re-initialization replaces the reference held by the JS side
 				interopReference = reference;
-				await (await GetModule()).InvokeVoidAsync(
+
+				cancellationToken.ThrowIfCancellationRequested();
+				// The token must not be passed as a JS argument: Blazor would JSON-serialize it and fail on WaitHandle.Handle.
+				// Cancellation interrupts the in-flight initialization instead, mirroring StartStreamingAsync.
+				var jsModule = await GetModule();
+				using var registration = cancellationToken.Register(() => _ = InterruptAsync(jsModule));
+				await jsModule.InvokeVoidAsync(
 					"initializeWebLLM",
 					models,
-					reference,
-					cancellationToken);
+					reference);
 
 				// The final JS report ("Finish loading on WebGPU") races this promise resolution through the interop channel
 				// report completion ourselves so the UI always leaves the loading state.

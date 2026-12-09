@@ -18,7 +18,8 @@
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="CsvHelper" Version="34.1.0" />
     <!-- GPL-3.0-only (repo is MIT): server-side LLM inference, always started with the service -->
-    <PackageVersion Include="DotLLM.Server" Version="0.1.0-preview.3" />
+    <!-- Built from source (kkokosa/dotLLM @ 90ef5ad) via the local feed in packages/dotllm: preview.3 on nuget.org cannot parse Qwen3 chat templates -->
+    <PackageVersion Include="DotLLM.Server" Version="0.1.0-preview.4-g90ef5ad" />
     <PackageVersion Include="Fastenshtein" Version="1.1.1" />
     <PackageVersion Include="FuzzySharp" Version="2.0.2" />
     <PackageVersion Include="Google.Protobuf" Version="3.36.2" />

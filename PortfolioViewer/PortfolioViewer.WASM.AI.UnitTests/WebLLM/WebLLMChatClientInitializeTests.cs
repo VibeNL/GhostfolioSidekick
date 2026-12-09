@@ -80,9 +80,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			// Act
 			await _client.InitializeAsync(progress.Object, TestContext.Current.CancellationToken);
 
-			// Assert — the ladder goes first; the DotNetObjectReference and token follow.
+			// Assert — only the ladder and the DotNetObjectReference cross the JS boundary. A CancellationToken must
+			// never be passed: Blazor JSON-serializes interop args and fails on WaitHandle.Handle (IntPtr).
 			capturedArgs.Should().NotBeNull();
-			capturedArgs!.Should().HaveCount(3);
+			capturedArgs!.Should().HaveCount(2);
 			var ladder = Assert.IsType<string[]>(capturedArgs[0]);
 			ladder.Should().BeEquivalentTo(new[] { "test-model-a", "test-model-b" });
 		}
