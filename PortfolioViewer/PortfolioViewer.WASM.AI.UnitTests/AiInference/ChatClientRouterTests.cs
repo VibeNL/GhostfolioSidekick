@@ -76,6 +76,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 			await router.InitializeAsync(new ProgressRecorder(), TestContext.Current.CancellationToken);
 
 			_server.Initialized.Should().BeTrue();
+			_server.LastInitializeCancellationToken.Should().Be(TestContext.Current.CancellationToken);
 			_local.Initialized.Should().BeFalse();
 		}
 
@@ -145,6 +146,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 			public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 			public List<ChatMessage>? LastMessages { get; private set; }
 			public bool Initialized;
+			public CancellationToken? LastInitializeCancellationToken;
 
 			public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
 			{
@@ -163,6 +165,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 			public Task InitializeAsync(IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken = default)
 			{
 				Initialized = true;
+				LastInitializeCancellationToken = cancellationToken;
 				return Task.CompletedTask;
 			}
 

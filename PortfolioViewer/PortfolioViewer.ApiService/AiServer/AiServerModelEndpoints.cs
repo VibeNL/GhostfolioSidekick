@@ -32,7 +32,16 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 
 			app.MapPost("/v1/models/select", async (HttpContext context, ServerState state, IGgufModelStore store) =>
 			{
-				var request = await context.Request.ReadFromJsonAsync<SelectModelRequest>(cancellationToken: context.RequestAborted);
+				SelectModelRequest? request;
+				try
+				{
+					request = await context.Request.ReadFromJsonAsync<SelectModelRequest>(cancellationToken: context.RequestAborted);
+				}
+				catch (JsonException)
+				{
+					return Results.BadRequest(); // malformed or incomplete body
+				}
+
 				if (request is null || string.IsNullOrWhiteSpace(request.Repo) || string.IsNullOrWhiteSpace(request.File))
 					return Results.BadRequest();
 
@@ -41,31 +50,36 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 				if (option is null || !option.GgufFile.Equals(request.File, StringComparison.OrdinalIgnoreCase))
 					return Results.BadRequest();
 
+				// Canonical catalog values flow downstream so a wrong-case request cannot fail late.
+				var repo = option.GgufRepo;
+				var file = option.GgufFile;
+
 				context.Response.ContentType = "text/event-stream";
 				context.Response.Headers.CacheControl = "no-cache";
 
 				var sse = new SseStreamWriter(context);
-				await sse.WriteEventAsync("started", null);
 
 				try
 				{
+					await sse.WriteEventAsync("started", null);
+
 					await selectGate.WaitAsync(context.RequestAborted);
 					try
 					{
-						if (request.File.Equals(AiServerModels.LoadedGgufFile(state), StringComparison.OrdinalIgnoreCase))
+						if (file.Equals(AiServerModels.LoadedGgufFile(state), StringComparison.OrdinalIgnoreCase))
 						{
-							await sse.WriteEventAsync("loaded", new { file = request.File });
+							await sse.WriteEventAsync("loaded", new { file });
 							return Results.Empty;
 						}
 
 						string modelPath;
 						try
 						{
-							modelPath = await Task.Run(() => store.EnsureDownloadedAsync(request.Repo, request.File, logger, progress: sse), context.RequestAborted);
+							modelPath = await Task.Run(() => store.EnsureDownloadedAsync(repo, file, logger, progress: sse), context.RequestAborted);
 						}
 						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
-							logger.LogError(ex, "AI server model download failed for {Repo}/{File}", request.Repo, request.File);
+							logger.LogError(ex, "AI server model download failed for {Repo}/{File}", repo, file);
 							await sse.WriteEventAsync("error", new { message = $"Model download failed: {ex.Message}" });
 							return Results.Empty;
 						}
@@ -77,12 +91,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 						}
 						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
-							logger.LogError(ex, "AI server model load failed for {File}", request.File);
+							logger.LogError(ex, "AI server model load failed for {File}", file);
 							await sse.WriteEventAsync("error", new { message = $"Failed to load model: {ex.Message}" });
 							return Results.Empty;
 						}
 
-						await sse.WriteEventAsync("loaded", new { file = request.File });
+						await sse.WriteEventAsync("loaded", new { file });
 					}
 					finally
 					{
@@ -135,6 +149,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 				try
 				{
 					await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n", _context.RequestAborted).ConfigureAwait(false);
+					// Flush per event: development response buffering (64KB) would otherwise delay the whole stream.
+					await _context.Response.Body.FlushAsync(_context.RequestAborted).ConfigureAwait(false);
 				}
 				finally
 				{

@@ -15,6 +15,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 
 		private IJSObjectReference? module;
 
+		private IDisposable? interopReference; // passed to the JS side for progress reporting; disposed with this client
+
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
 		public async Task<ChatResponse> GetResponseAsync(
@@ -222,10 +224,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			try
 			{
 				var models = await modelSelector.GetPreferenceLadderAsync();
+				var reference = DotNetObjectReference.Create(interopInstance);
+				interopReference?.Dispose(); // a re-initialization replaces the reference held by the JS side
+				interopReference = reference;
 				await (await GetModule()).InvokeVoidAsync(
 					"initializeWebLLM",
 					models,
-					DotNetObjectReference.Create(interopInstance));
+					reference,
+					cancellationToken);
 			}
 			catch (Exception ex)
 			{
@@ -272,6 +278,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 		public void Dispose()
 		{
 			interopInstance.ClearProgressReporter();
+			interopReference?.Dispose();
 			GC.SuppressFinalize(this);
 		}
 

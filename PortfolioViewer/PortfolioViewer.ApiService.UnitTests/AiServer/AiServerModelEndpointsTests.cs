@@ -64,6 +64,14 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 		}
 
+		[Fact]
+		public async Task SelectModel_MalformedJsonBody_ReturnsBadRequest()
+		{
+			var response = await _client.PostAsync("/v1/models/select", Json("not json at all"), TestContext.Current.CancellationToken);
+
+			response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+		}
+
 		[Theory]
 		[InlineData("ghostfolio-sidekick-ci/nonexistent-model-repo", "Qwen3-0.6B-Q4_0.gguf")] // unknown repo
 		[InlineData("ggml-org/Qwen3-0.6B-GGUF", "../../evil.gguf")] // path traversal file
