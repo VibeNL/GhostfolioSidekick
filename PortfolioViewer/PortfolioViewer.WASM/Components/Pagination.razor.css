@@ -165,7 +165,7 @@
 }
 
 /* High contrast mode support */
-@media (prefers-contrast: high) {
+@media (prefers-contrast: more) {
     .btn-pagination {
         border-width: 2px;
     }
