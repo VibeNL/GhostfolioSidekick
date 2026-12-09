@@ -39,7 +39,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 
 		public object? GetService(Type serviceType, object? serviceKey = null) => this;
 
-		public Task InitializeAsync(IProgress<InitializeProgress> OnProgress) => Active.InitializeAsync(OnProgress);
+		public Task InitializeAsync(IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken = default) => Active.InitializeAsync(OnProgress, cancellationToken);
 
 		public Task<string?> GetLoadedModelAsync() => Active.GetLoadedModelAsync();
 

@@ -25,6 +25,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		private string streamingAuthor = string.Empty;
 		private InitializeProgress lastProgress = new(0);
 
+		private bool disposed; // set in Dispose() so late progress reports cannot touch a dead component
+
 		private readonly List<ChatMessage> memory = [];
 		private readonly AgentOrchestrator orchestrator;
 		private readonly AgentLogger agentLogger;
@@ -237,7 +239,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		private void OnWebLlmInitialization(object? sender, InitializeProgress progress)
 		{
-			if (progress == null)
+			if (disposed || progress == null)
 			{
 				return;
 			}
@@ -334,11 +336,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		public void Dispose()
 		{
+			disposed = true;
+
 			// Release wake lock on disposal — fire-and-forget is intentional here as Dispose cannot be async
 			if (wakeLockActive)
 			{
 				_ = ReleaseWakeLock();
 			}
+
+			progress.ProgressChanged -= OnWebLlmInitialization;
 
 			// Unsubscribe from AgentLogger event
 			agentLogger.CurrentAgentNameChanged -= OnCurrentAgentNameChanged;

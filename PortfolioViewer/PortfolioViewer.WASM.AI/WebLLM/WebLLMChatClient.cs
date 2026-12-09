@@ -14,10 +14,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 		private InteropInstance interopInstance = new();
 
 		private IJSObjectReference? module;
-		// Pinned public surface (unit tests reference these as WebLLMChatClient.X); implementation lives in ToolEnvelope, shared with server-side inference.
-		public const int MaxToolOutputChars = ToolEnvelope.MaxToolOutputChars;
-		public const int MaxHistoryMessages = ToolEnvelope.MaxHistoryMessages;
-		public const string ToolCallEnvelopeSchema = ToolEnvelope.ToolCallEnvelopeSchema;
 
 		public ChatMode ChatMode { get; set; } = ChatMode.Chat;
 
@@ -115,7 +111,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 						InteropInstance.ConvertMessage(convertedMessages),
 						model,
 						enableThinking,
-						jsonOnly ? ToolCallEnvelopeSchema : null
+						jsonOnly ? ToolEnvelope.ToolCallEnvelopeSchema : null
 					);
 				}
 				catch (Exception ex)
@@ -134,17 +130,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 		/// <summary>
 		/// The model ID the JS engine actually has loaded — may be a lighter fallback than the selection.
 		/// </summary>
-		public async Task<string?> GetLoadedModelAsync()
-		{
-			try
-			{
-				return await (await GetModule()).InvokeAsync<string?>("getLoadedModelWebLLM");
-			}
-			catch (Exception)
-			{
-				throw;
-			}
-		}
+		[method: System.Diagnostics.CodeAnalysis.SuppressMessage("Blazor", "BL0016:JS interop call not guarded with a try/catch block", Justification = "Callers treat any failure as 'model unknown' and handle it.")]
+		public async Task<string?> GetLoadedModelAsync() =>
+			await (await GetModule()).InvokeAsync<string?>("getLoadedModelWebLLM");
 
 		private async Task InterruptAsync(IJSObjectReference jsModule)
 		{
@@ -183,7 +171,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 
 				if (response.IsStreamComplete)
 				{
-						foreach (var finalUpdate in ToolEnvelope.HandleStreamComplete(options, totalTextBuilder, state, logger))
+					foreach (var finalUpdate in ToolEnvelope.HandleStreamComplete(options, totalTextBuilder, state, logger))
 					{
 						yield return finalUpdate;
 					}
@@ -197,7 +185,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 					totalTextBuilder.Append(content);
 					if (!ToolEnvelope.HasTools(options))
 					{
-						yield return CreateResponseUpdate(options, content);
+						yield return CreateResponseUpdate(content);
 					}
 				}
 			}
@@ -219,16 +207,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			return null;
 		}
 
-		private ChatResponseUpdate CreateResponseUpdate(ChatOptions? options, string content)
+		private ChatResponseUpdate CreateResponseUpdate(string content)
 		{
-			var role = ToolEnvelope.HasTools(options) ? ChatRole.Tool : ChatRole.Assistant;
-			logger.LogDebug("{Role}: {Message}", role, content);
-			return new ChatResponseUpdate(role, content);
+			logger.LogDebug("{Role}: {Message}", ChatRole.Assistant, content);
+			return new ChatResponseUpdate(ChatRole.Assistant, content);
 		}
 
 		public object? GetService(Type serviceType, object? serviceKey = null) => this;
 
-		public async Task InitializeAsync(IProgress<InitializeProgress> OnProgress)
+		public async Task InitializeAsync(IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken = default)
 		{
 			// Call the `initialize` function in the JavaScript module
 			interopInstance.SetProgressReporter(OnProgress);
@@ -245,20 +232,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 				logger.LogError(ex, "Failed to initialize WebLLM module");
 				throw;
 			}
+			finally
+			{
+				// The reporter is owned by the caller (a UI component); drop it so late JS reports cannot reach a disposed subscriber.
+				interopInstance.ClearProgressReporter();
+			}
 		}
 
-		public static async Task<IJSObjectReference> LoadJsModuleAsync(IJSRuntime jsRuntime, string path)
-		{
-			try
-			{
-				return await jsRuntime.InvokeAsync<IJSObjectReference>(
-					"import", path);
-			}
-			catch (Exception ex) when (ex is not OperationCanceledException)
-			{
-				throw;
-			}
-		}
+		[method: System.Diagnostics.CodeAnalysis.SuppressMessage("Blazor", "BL0016:JS interop call not guarded with a try/catch block", Justification = "Callers (GetModule via InitializeAsync/StartStreamingAsync) guard and log the failure.")]
+		public static async Task<IJSObjectReference> LoadJsModuleAsync(IJSRuntime jsRuntime, string path) =>
+			await jsRuntime.InvokeAsync<IJSObjectReference>("import", path);
 
 		private async Task<IJSObjectReference> GetModule()
 		{
@@ -286,14 +269,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			};
 		}
 
-		public static string TruncateToolOutput(string output) => ToolEnvelope.TruncateToolOutput(output);
-
-		public static List<ChatMessage> FlattenToolMessages(IEnumerable<ChatMessage> messages) => ToolEnvelope.FlattenToolMessages(messages);
-
-		public static List<ChatMessage> TrimHistory(List<ChatMessage> list) => ToolEnvelope.TrimHistory(list);
-
 		public void Dispose()
 		{
+			interopInstance.ClearProgressReporter();
 			GC.SuppressFinalize(this);
 		}
 

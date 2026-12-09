@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using DotLLM.HuggingFace;
 using DotLLM.Server;
 using GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
 using Microsoft.AspNetCore.Builder;
@@ -13,7 +14,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 {
 	/// <summary>
 	/// Tests for the model management endpoints (GET /v1/models/state, POST /v1/models/select).
-	/// A bare dotLLM ServerState is hosted on TestServer: no model is ever loaded in these tests.
+	/// A bare dotLLM ServerState and a fake model store are hosted on TestServer: no model is ever loaded or downloaded.
 	/// </summary>
 	public class AiServerModelEndpointsTests : IAsyncLifetime, IAsyncDisposable
 	{
@@ -28,6 +29,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			builder.WebHost.UseTestServer();
 			_state = ServerStartup.CreateBareState(new ServerOptions { Model = "" });
 			builder.Services.AddSingleton(_state);
+			builder.Services.AddSingleton<IGgufModelStore>(new FakeGgufModelStore());
 
 			_app = builder.Build();
 			_app.MapAiServerModelEndpoints();
@@ -62,12 +64,23 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 		}
 
+		[Theory]
+		[InlineData("ghostfolio-sidekick-ci/nonexistent-model-repo", "Qwen3-0.6B-Q4_0.gguf")] // unknown repo
+		[InlineData("ggml-org/Qwen3-0.6B-GGUF", "../../evil.gguf")] // path traversal file
+		[InlineData("ggml-org/Qwen3-0.6B-GGUF", "Qwen3-4B-Q4_K_M.gguf")] // file belongs to a different catalog option
+		public async Task SelectModel_NotInCatalog_ReturnsBadRequest(string repo, string file)
+		{
+			var response = await _client.PostAsync("/v1/models/select", Json(JsonSerializer.Serialize(new { repo, file })), TestContext.Current.CancellationToken);
+
+			response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+		}
+
 		[Fact]
 		public async Task SelectModel_AlreadyLoaded_ShortCircuitsWithLoadedEvent()
 		{
 			_state.LoadedModelPath = Path.Combine("some", "dir", "Qwen3-0.6B-Q4_0.gguf");
 
-			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-GGUF","file":"Qwen3-0.6B-Q4_0.gguf"}"""), TestContext.Current.CancellationToken);
+			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q4_0.gguf"}"""), TestContext.Current.CancellationToken);
 			response.EnsureSuccessStatusCode();
 
 			var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
@@ -78,15 +91,30 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		[Fact]
 		public async Task SelectModel_DownloadFails_ReturnsErrorEvent()
 		{
-			var repo = "ghostfolio-sidekick-ci/nonexistent-model-repo";
-			var file = $"test-{Guid.NewGuid():N}.gguf";
-			var json = JsonSerializer.Serialize(new { repo, file });
-			var response = await _client.PostAsync("/v1/models/select", Json(json), TestContext.Current.CancellationToken);
+			var store = (FakeGgufModelStore)_app.Services.GetRequiredService<IGgufModelStore>();
+			store.EnsureDownloadedException = new InvalidOperationException("simulated download failure");
+
+			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q4_0.gguf"}"""), TestContext.Current.CancellationToken);
 			response.EnsureSuccessStatusCode();
 
 			var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 			body.Should().Contain("event: started");
 			body.Should().Contain("event: error");
+		}
+
+		private sealed class FakeGgufModelStore : IGgufModelStore
+		{
+			public Exception? EnsureDownloadedException { get; set; }
+
+			public IReadOnlyList<LocalModel> ListLocalModels() => Array.Empty<LocalModel>();
+
+			public Task<string> EnsureDownloadedAsync(string repoId, string fileName, ILogger logger, IProgress<(long BytesDownloaded, long? TotalBytes)>? progress = null, CancellationToken cancellationToken = default)
+			{
+				if (EnsureDownloadedException is not null)
+					throw EnsureDownloadedException;
+
+				return Task.FromResult(Path.Combine("models", fileName));
+			}
 		}
 	}
 }

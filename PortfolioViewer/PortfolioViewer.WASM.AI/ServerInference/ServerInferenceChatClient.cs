@@ -155,18 +155,18 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 
 		public object? GetService(Type serviceType, object? serviceKey = null) => this;
 
-		public async Task InitializeAsync(IProgress<InitializeProgress> OnProgress)
+		public async Task InitializeAsync(IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken = default)
 		{
 			OnProgress.Report(new InitializeProgress(0.0, "Checking server inference endpoint"));
 			try
 			{
-				using var response = await httpClient.GetAsync(ModelsStatePath);
+				using var response = await httpClient.GetAsync(ModelsStatePath, cancellationToken);
 				if (!response.IsSuccessStatusCode)
 				{
 					throw new InvalidOperationException($"Server inference endpoint is not ready (status {(int)response.StatusCode})");
 				}
 
-				var state = await response.Content.ReadFromJsonAsync<ModelsState>(JsonObject);
+				var state = await response.Content.ReadFromJsonAsync<ModelsState>(JsonObject, cancellationToken);
 				if (state is null)
 				{
 					throw new InvalidOperationException("Server inference returned an invalid model state.");
@@ -175,12 +175,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 				var option = AiModelCatalog.ResolveForServer(modelSelector.SelectedId);
 				if (!string.Equals(state.Loaded, option.GgufFile, StringComparison.OrdinalIgnoreCase))
 				{
-					await EnsureModelSelectedAsync(option, OnProgress);
+					await EnsureModelSelectedAsync(option, OnProgress, cancellationToken);
 				}
 
 				OnProgress.Report(new InitializeProgress(1.0, "Server inference ready"));
 			}
-			catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+			catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException)
 			{
 				logger.LogError(ex, "Failed to initialize server inference");
 				throw;
@@ -213,7 +213,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 			}
 		}
 
-		private async Task EnsureModelSelectedAsync(AiModelOption option, IProgress<InitializeProgress> OnProgress)
+		private async Task EnsureModelSelectedAsync(AiModelOption option, IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken)
 		{
 			OnProgress.Report(new InitializeProgress(0.05, $"Selecting {option.GgufFile} on the server"));
 
@@ -221,18 +221,18 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 			{
 				Content = JsonContent.Create(new SelectModelRequest(option.GgufRepo, option.GgufFile), typeof(SelectModelRequest), null, JsonObject)
 			};
-			using var response = await httpClient.SendAsync(request);
+			using var response = await httpClient.SendAsync(request, cancellationToken);
 			if (!response.IsSuccessStatusCode)
 			{
 				throw new InvalidOperationException($"Failed to select model on the server (status {(int)response.StatusCode})");
 			}
 
-			await using var stream = await response.Content.ReadAsStreamAsync();
+			await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
 			using var reader = new StreamReader(stream, Encoding.UTF8);
 
 			string? line;
 			var currentEvent = "message";
-			while ((line = await reader.ReadLineAsync()) != null)
+			while ((line = await reader.ReadLineAsync(cancellationToken)) != null)
 			{
 				if (line.StartsWith("event:", StringComparison.Ordinal))
 				{

@@ -131,7 +131,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			handler.Enqueue("""{"loaded":"Qwen3-4B-Q4_K_M.gguf","downloaded":["Qwen3-4B-Q4_K_M.gguf"]}""");
 			var progress = new ProgressRecorder();
 
-			await CreateClient(handler).InitializeAsync(progress);
+			await CreateClient(handler).InitializeAsync(progress, TestContext.Current.CancellationToken);
 
 			progress.Reports.Select(r => r.Progress).Should().Equal(0.0, 1.0);
 		}
@@ -144,7 +144,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			handler.Enqueue(SelectSse(("started", "{}"), ("progress", """{"phase":"download","percent":50}"""), ("progress", """{"phase":"load"}"""), ("loaded", """{"file":"Qwen3-0.6B-Q4_0.gguf"}""")));
 			var progress = new ProgressRecorder();
 
-			await CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(progress);
+			await CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(progress, TestContext.Current.CancellationToken);
 
 			handler.RequestBodies.Last().Should()
 				.Contain("ggml-org/Qwen3-0.6B-GGUF")
@@ -160,7 +160,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			handler.Enqueue("""{"loaded":null,"downloaded":[]}""");
 			handler.Enqueue(SelectSse(("started", "{}"), ("error", """{"message":"boom"}""")));
 
-			var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(new ProgressRecorder()));
+			var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(new ProgressRecorder(), TestContext.Current.CancellationToken));
 			ex.Message.Should().Contain("boom");
 		}
 
@@ -170,7 +170,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			var handler = new FakeHttpMessageHandler();
 			handler.Enqueue("", 503);
 
-			await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(handler).InitializeAsync(new ProgressRecorder()));
+			await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(handler).InitializeAsync(new ProgressRecorder(), TestContext.Current.CancellationToken));
 		}
 
 		[Fact]

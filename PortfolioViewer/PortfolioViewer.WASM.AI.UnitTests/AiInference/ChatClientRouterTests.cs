@@ -73,7 +73,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 			var router = CreateRouter();
 			_selector.Select(AiInferenceMode.Server);
 
-			await router.InitializeAsync(new ProgressRecorder());
+			await router.InitializeAsync(new ProgressRecorder(), TestContext.Current.CancellationToken);
 
 			_server.Initialized.Should().BeTrue();
 			_local.Initialized.Should().BeFalse();
@@ -160,7 +160,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 
 			public object? GetService(Type serviceType, object? serviceKey = null) => this;
 
-			public Task InitializeAsync(IProgress<InitializeProgress> OnProgress)
+			public Task InitializeAsync(IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken = default)
 			{
 				Initialized = true;
 				return Task.CompletedTask;

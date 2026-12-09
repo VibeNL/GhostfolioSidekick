@@ -10,6 +10,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\..\AI\AI.Common\AI.Common.csproj" />
 		<ProjectReference Include="..\..\Configuration\Configuration.csproj" />
 		<ProjectReference Include="..\..\Database\Database.csproj" />
 		<ProjectReference Include="..\..\Model\Model.csproj" />

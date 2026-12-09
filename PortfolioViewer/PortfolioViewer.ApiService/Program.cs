@@ -96,7 +96,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			var aiServerState = AiServerHost.TryStart(builder.Configuration, aiServerLoggerFactory.CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer"));
 
 			if (aiServerState is not null)
+			{
 				builder.Services.AddDotLLM(aiServerState);
+				builder.Services.AddSingleton<IGgufModelStore, GgufModelStore>();
+			}
 
 			var app = builder.Build();
 
@@ -107,7 +110,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 
 			// Use HTTPS redirection if needed
 			app.UseRouting();
-			
 			// Enable gRPC-Web for browser compatibility
 			app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
 
@@ -120,7 +122,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				}
 				);
 			}
-						
 			// Map gRPC services
 			app.MapGrpcService<SyncGrpcService>().EnableGrpcWeb();
 			// Map API controllers BEFORE fallback routes

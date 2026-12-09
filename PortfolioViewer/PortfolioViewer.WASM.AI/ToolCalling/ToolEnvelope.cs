@@ -68,8 +68,6 @@ Otherwise answer normally.
 
 		private static readonly Regex ThinkTagRegex = ThinkRegex();
 
-		private static readonly Regex JsonObjectRegex = JsonRegex();
-
 		/// <summary>Mutable state for one streaming attempt: whether a retry is allowed and whether the model produced a malformed tool call.</summary>
 		public sealed class ToolCallStreamState
 		{
@@ -252,13 +250,12 @@ Otherwise answer normally.
 			content = content.Trim('\'').Trim();
 
 			// Extract the first JSON object from the text in case there is surrounding prose
-			var jsonMatch = JsonObjectRegex.Match(content);
-			if (!jsonMatch.Success)
+			if (!TryExtractFirstJsonObject(content, out var json))
 			{
 				return false;
 			}
 
-			content = jsonMatch.Value;
+			content = json;
 
 			try
 			{
@@ -304,7 +301,7 @@ Otherwise answer normally.
 			try
 			{
 				var function = toolCall.GetProperty("function");
-				var id = toolCall.GetProperty("id").GetString() ?? Random.Shared.Next().ToString();
+				var id = toolCall.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
 				var name = function.GetProperty("name").GetString() ?? string.Empty;
 				var argumentsDict = ExtractFunctionArguments(function, logger);
 
@@ -399,7 +396,59 @@ Otherwise answer normally.
 		[GeneratedRegex(@"<think>.*?</think>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
 		private static partial Regex ThinkRegex();
 
-		[GeneratedRegex(@"\{[\s\S]*\}", RegexOptions.Singleline)]
-		private static partial Regex JsonRegex();
+		/// <summary>
+		/// Extracts the first balanced JSON object from text that may have surrounding prose.
+		/// Brace counting is string-aware, so braces inside string literals do not affect the depth; a greedy regex would
+		/// instead span to the last brace in the payload and swallow trailing prose.
+		/// </summary>
+		private static bool TryExtractFirstJsonObject(string content, out string json)
+		{
+			json = string.Empty;
+
+			var start = content.IndexOf('{');
+			if (start < 0)
+			{
+				return false;
+			}
+
+			var depth = 0;
+			var inString = false;
+			var escaped = false;
+
+			for (var i = start; i < content.Length; i++)
+			{
+				var c = content[i];
+				if (inString)
+				{
+					if (escaped)
+						escaped = false;
+					else if (c == '\\')
+						escaped = true;
+					else if (c == '"')
+						inString = false;
+					continue;
+				}
+
+				switch (c)
+				{
+					case '"':
+						inString = true;
+						break;
+					case '{':
+						depth++;
+						break;
+					case '}':
+						depth--;
+						if (depth == 0)
+						{
+							json = content[start..(i + 1)];
+							return true;
+						}
+						break;
+				}
+			}
+
+			return false;
+		}
 	}
 }

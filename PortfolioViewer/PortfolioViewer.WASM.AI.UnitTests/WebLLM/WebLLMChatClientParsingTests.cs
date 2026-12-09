@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using GhostfolioSidekick.AI.Common;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.ToolCalling;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -432,7 +433,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 
 			calls.Should().HaveCount(2);
 			calls[0][3].Should().BeNull();
-			calls[1][3].Should().Be(WebLLMChatClient.ToolCallEnvelopeSchema);
+			calls[1][3].Should().Be(ToolEnvelope.ToolCallEnvelopeSchema);
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().ContainSingle(c => c.Name == "some_tool");
 		}
 

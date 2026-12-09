@@ -1,5 +1,5 @@
-using DotLLM.HuggingFace;
 using DotLLM.Server;
+using GhostfolioSidekick.AI.Common;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,26 +13,32 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 	/// </summary>
 	public static class AiServerModelEndpoints
 	{
-		private static readonly SemaphoreSlim SelectGate = new(1, 1);
-
 		/// <summary>Maps the AI server model management endpoints onto the API service.</summary>
 		public static void MapAiServerModelEndpoints(this WebApplication app)
 		{
 			var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer");
 
-			app.MapGet("/v1/models/state", (ServerState state) => Results.Json(new
+			// One selection at a time: model swaps dispose the loaded model, so concurrent selects would race on it.
+			var selectGate = new SemaphoreSlim(1, 1);
+
+			app.MapGet("/v1/models/state", (ServerState state, IGgufModelStore store) => Results.Json(new
 			{
 				loaded = AiServerModels.LoadedGgufFile(state),
-				downloaded = HuggingFaceDownloader.ListLocalModels()
+				downloaded = store.ListLocalModels()
 					.Select(m => Path.GetFileName(m.FullPath))
 					.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
 					.ToList()
 			}));
 
-			app.MapPost("/v1/models/select", async (HttpContext context, ServerState state) =>
+			app.MapPost("/v1/models/select", async (HttpContext context, ServerState state, IGgufModelStore store) =>
 			{
 				var request = await context.Request.ReadFromJsonAsync<SelectModelRequest>(cancellationToken: context.RequestAborted);
 				if (request is null || string.IsNullOrWhiteSpace(request.Repo) || string.IsNullOrWhiteSpace(request.File))
+					return Results.BadRequest();
+
+				// Only exact catalog repo/file pairs may be selected; anything else (including path traversal) is rejected before the stream starts.
+				var option = AiModelCatalog.Options.FirstOrDefault(o => o.GgufRepo.Equals(request.Repo, StringComparison.OrdinalIgnoreCase));
+				if (option is null || !option.GgufFile.Equals(request.File, StringComparison.OrdinalIgnoreCase))
 					return Results.BadRequest();
 
 				context.Response.ContentType = "text/event-stream";
@@ -43,7 +49,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 
 				try
 				{
-					await SelectGate.WaitAsync(context.RequestAborted);
+					await selectGate.WaitAsync(context.RequestAborted);
 					try
 					{
 						if (request.File.Equals(AiServerModels.LoadedGgufFile(state), StringComparison.OrdinalIgnoreCase))
@@ -55,7 +61,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 						string modelPath;
 						try
 						{
-							modelPath = await Task.Run(() => AiServerModels.EnsureDownloadedAsync(request.Repo, request.File, logger, progress: sse), context.RequestAborted);
+							modelPath = await Task.Run(() => store.EnsureDownloadedAsync(request.Repo, request.File, logger, progress: sse), context.RequestAborted);
 						}
 						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
@@ -80,7 +86,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 					}
 					finally
 					{
-						SelectGate.Release();
+						selectGate.Release();
 					}
 				}
 				catch (OperationCanceledException)
@@ -125,10 +131,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 			private async Task WriteEvent(string name, object? payload)
 			{
 				var data = payload is null ? "{}" : JsonSerializer.Serialize(payload);
-					await _gate.WaitAsync(_context.RequestAborted).ConfigureAwait(false);
+				await _gate.WaitAsync(_context.RequestAborted).ConfigureAwait(false);
 				try
 				{
-						await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n", _context.RequestAborted).ConfigureAwait(false);
+					await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n", _context.RequestAborted).ConfigureAwait(false);
 				}
 				finally
 				{
