@@ -9,7 +9,7 @@
 3. **AI Components** - Semantic Kernel + Web LLM for chat
 4. **Supporting Libraries** - Parsers, DB, API integrations, utilities
 
-**Size**: ~45 projects, single solution  
+**Size**: 44 projects, single solution  
 **Lang**: C# 15.0  
 **Framework**: .NET 11.0  
 **Tech**: Blazor WebAssembly, .NET Aspire, EF Core, Playwright (UI testing), xUnit
@@ -21,12 +21,11 @@
 - **.NET 11 SDK** (11.0.100+)
 - **WASM workload**: `dotnet workload install wasm-tools` before first build
 - **Playwright**: Browsers install during test runs
-- **Mono** (Linux CI only): Some build tasks
 - **Node.js**: TypeScript + Playwright
 
 ### Build Commands
 
-Build all 45 projects:
+Build all 44 projects:
 dotnet build
 **Expected**: Succeeds ~15s, up to 2 warnings OK. Warnings = errors via `Directory.Build.props` `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`.
 
@@ -156,7 +155,7 @@ Runs on: push to `master`, PRs to `master`, manual dispatch.
 **Workflow Steps**:
 
 1. **Checkout**: Full history (`fetch-depth: 0`)
-2. **Setup**: JDK 21, .NET 11, Mono, WASM workload
+2. **Setup**: JDK 21, .NET 11, WASM workload
 3. **Install Playwright**: `npx playwright install` + per-project via `playwright.ps1`
 4. **Install Tools**: `dotnet-sonarscanner`, `dotnet-coverage` (global)
 5. **Build**: `dotnet build` (no errors)
@@ -167,7 +166,6 @@ Runs on: push to `master`, PRs to `master`, manual dispatch.
 
 **CI Notes**:
 - Tests run after Playwright install across all test projects
-- Mono required on Linux for some builds
 - WASM: `dotnet workload restore`
 - SonarCloud: `VibeNL_GhostfolioSidekick` (org: `vibenl`)
 
