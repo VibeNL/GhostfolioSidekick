@@ -14,13 +14,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 		private readonly Mock<ILogger<AiInferenceModeSelector>> _logger = new();
 
 		[Fact]
-		public async Task LoadSelectionAsync_NoStoredValue_ReturnsLocal()
+		public async Task LoadSelectionAsync_NoStoredValue_ReturnsServer()
 		{
 			var selector = new AiInferenceModeSelector(new FakeJsRuntime(), _logger.Object);
 
 			var mode = await selector.LoadSelectionAsync();
 
-			mode.Should().Be(AiInferenceMode.Local);
+			mode.Should().Be(AiInferenceMode.Server);
 		}
 
 		[Fact]
@@ -34,13 +34,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.AiInference
 		}
 
 		[Fact]
-		public async Task LoadSelectionAsync_WithUnknownStoredValue_FallsBackToLocal()
+		public async Task LoadSelectionAsync_WithUnknownStoredValue_FallsBackToServer()
 		{
 			var js = new FakeJsRuntime { StoredValue = "garbage" };
 
 			var mode = await new AiInferenceModeSelector(js, _logger.Object).LoadSelectionAsync();
 
-			mode.Should().Be(AiInferenceMode.Local);
+			mode.Should().Be(AiInferenceMode.Server);
 		}
 
 		[Fact]

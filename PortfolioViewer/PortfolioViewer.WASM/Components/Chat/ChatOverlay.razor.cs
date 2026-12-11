@@ -84,54 +84,41 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			}
 		}
 
-		private async Task OnModelSelected(ChangeEventArgs e)
+		private static string SelectionValue(AiInferenceMode mode, string modelId) => $"{mode.ToString().ToLowerInvariant()}:{modelId}";
+
+		private async Task OnSelectionChanged(ChangeEventArgs e)
 		{
-			var id = e.Value?.ToString();
-			if (!AiModelCatalog.IsKnown(id))
+			var value = e.Value?.ToString();
+			if (value is null || !value.Contains(':'))
 			{
 				return;
 			}
 
-			selectedModel = id!;
-			try
-			{
-				await modelSelector.SelectAsync(id!);
-			}
-			catch (Exception ex)
-			{
-				Console.WriteLine($"Failed to persist AI model selection: {ex.Message}");
-			}
+			var separatorIndex = value.IndexOf(':');
+			var modePart = value[..separatorIndex];
+			var modelId = value[(separatorIndex + 1)..];
 
-			if (!IsInitialized)
-			{
-				_ = InitializeLlmAsync(); // start or retry initialization with the new ladder
-				return;
-			}
-
-			await InitializeLlmAsync();
-		}
-
-		private async Task OnInferenceModeSelected(ChangeEventArgs e)
-		{
-			if (!Enum.TryParse<AiInferenceMode>(e.Value?.ToString(), ignoreCase: true, out var mode))
+			if (!Enum.TryParse<AiInferenceMode>(modePart, ignoreCase: true, out var mode) || !AiModelCatalog.IsKnown(modelId))
 			{
 				return;
 			}
 
+			selectedModel = modelId;
 			try
 			{
 				await inferenceModeSelector.SelectAsync(mode);
+				await modelSelector.SelectAsync(modelId);
 			}
 			catch (Exception ex)
 			{
-				Console.WriteLine($"Failed to persist AI inference mode selection: {ex.Message}");
+				Console.WriteLine($"Failed to persist AI selection: {ex.Message}");
 			}
 
-			StateHasChanged(); // Refresh header — model dropdown visibility and badge depend on the mode
+			StateHasChanged(); // Refresh header — badge and disabled state depend on the selection
 
 			if (!IsInitialized)
 			{
-				_ = InitializeLlmAsync(); // start or retry initialization with the new backend
+				_ = InitializeLlmAsync(); // start or retry initialization with the new backend/model
 				return;
 			}
 

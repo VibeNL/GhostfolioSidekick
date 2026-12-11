@@ -20,11 +20,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 		Task SelectAsync(AiInferenceMode mode);
 	}
 
+	/// <remarks>
+	/// Server is the default: it avoids downloading multi-hundred-MB models into the browser unless the user explicitly opts into Local.
+	/// </remarks>
 	public class AiInferenceModeSelector(IJSRuntime jsRuntime, ILogger<AiInferenceModeSelector> logger) : IAiInferenceModeSelector
 	{
 		private const string StorageKey = "ghostfolioSidekick.aiInferenceMode";
 
-		private AiInferenceMode selected = AiInferenceMode.Local;
+		private AiInferenceMode selected = AiInferenceMode.Server;
 		private Task? loadTask;
 
 		public AiInferenceMode Selected => selected;
@@ -54,12 +57,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 			try
 			{
 				var stored = await jsRuntime.InvokeAsync<string?>("localStorage.getItem", StorageKey);
-				selected = Enum.TryParse(stored, ignoreCase: true, out AiInferenceMode mode) ? mode : AiInferenceMode.Local;
+				selected = Enum.TryParse(stored, ignoreCase: true, out AiInferenceMode mode) ? mode : AiInferenceMode.Server;
 			}
 			catch (Exception)
 			{
 				// localStorage unavailable (private mode, blocked): fall back to the default selection.
-				selected = AiInferenceMode.Local;
+				selected = AiInferenceMode.Server;
 			}
 		}
 	}
