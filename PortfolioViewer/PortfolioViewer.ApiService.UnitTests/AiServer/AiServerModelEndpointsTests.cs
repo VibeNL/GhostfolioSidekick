@@ -73,7 +73,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		}
 
 		[Theory]
-		[InlineData("ghostfolio-sidekick-ci/nonexistent-model-repo", "Qwen3-0.6B-Q4_0.gguf")] // unknown repo
+		[InlineData("ghostfolio-sidekick-ci/nonexistent-model-repo", "Qwen3-0.6B-Q8_0.gguf")] // unknown repo
 		[InlineData("ggml-org/Qwen3-0.6B-GGUF", "../../evil.gguf")] // path traversal file
 		[InlineData("ggml-org/Qwen3-0.6B-GGUF", "Qwen3-4B-Q4_K_M.gguf")] // file belongs to a different catalog option
 		public async Task SelectModel_NotInCatalog_ReturnsBadRequest(string repo, string file)
@@ -86,9 +86,9 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		[Fact]
 		public async Task SelectModel_AlreadyLoaded_ShortCircuitsWithLoadedEvent()
 		{
-			_state.LoadedModelPath = Path.Combine("some", "dir", "Qwen3-0.6B-Q4_0.gguf");
+			_state.LoadedModelPath = Path.Combine("some", "dir", "Qwen3-0.6B-Q8_0.gguf");
 
-			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q4_0.gguf"}"""), TestContext.Current.CancellationToken);
+			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q8_0.gguf"}"""), TestContext.Current.CancellationToken);
 			response.EnsureSuccessStatusCode();
 
 			var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
@@ -102,7 +102,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			var store = (FakeGgufModelStore)_app.Services.GetRequiredService<IGgufModelStore>();
 			store.EnsureDownloadedException = new InvalidOperationException("simulated download failure");
 
-			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q4_0.gguf"}"""), TestContext.Current.CancellationToken);
+			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q8_0.gguf"}"""), TestContext.Current.CancellationToken);
 			response.EnsureSuccessStatusCode();
 
 			var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);

@@ -85,6 +85,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 						}
 
 						await sse.WriteEventAsync("progress", new { phase = "load" });
+						logger.LogInformation("Loading AI server model {File} on the server", file);
 						try
 						{
 							await AiServerModels.SwapModelAsync(state, modelPath, context.RequestAborted);
@@ -96,6 +97,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 							return Results.Empty;
 						}
 
+						logger.LogInformation("AI server model loaded: {File}", file);
 						await sse.WriteEventAsync("loaded", new { file });
 					}
 					finally

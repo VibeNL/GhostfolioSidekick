@@ -95,11 +95,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task GetLoadedModelAsync_ReturnsLoadedFile()
 		{
 			var handler = new FakeHttpMessageHandler();
-			handler.Enqueue("""{"loaded":"Qwen3-0.6B-Q4_0.gguf","downloaded":["Qwen3-0.6B-Q4_0.gguf"]}""");
+			handler.Enqueue("""{"loaded":"Qwen3-0.6B-Q8_0.gguf","downloaded":["Qwen3-0.6B-Q8_0.gguf"]}""");
 
 			var model = await CreateClient(handler).GetLoadedModelAsync();
 
-			model.Should().Be("Qwen3-0.6B-Q4_0.gguf");
+			model.Should().Be("Qwen3-0.6B-Q8_0.gguf");
 		}
 
 		[Fact]
@@ -141,14 +141,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		{
 			var handler = new FakeHttpMessageHandler();
 			handler.Enqueue("""{"loaded":null,"downloaded":[]}""");
-			handler.Enqueue(SelectSse(("started", "{}"), ("progress", """{"phase":"download","percent":50}"""), ("progress", """{"phase":"load"}"""), ("loaded", """{"file":"Qwen3-0.6B-Q4_0.gguf"}""")));
+			handler.Enqueue(SelectSse(("started", "{}"), ("progress", """{"phase":"download","percent":50}"""), ("progress", """{"phase":"load"}"""), ("loaded", """{"file":"Qwen3-0.6B-Q8_0.gguf"}""")));
 			var progress = new ProgressRecorder();
 
 			await CreateClient(handler, new TestAiModelSelector("Qwen3-0.6B-q4f32_1-MLC")).InitializeAsync(progress, TestContext.Current.CancellationToken);
 
 			handler.RequestBodies.Last().Should()
 				.Contain("ggml-org/Qwen3-0.6B-GGUF")
-				.And.Contain("Qwen3-0.6B-Q4_0.gguf");
+				.And.Contain("Qwen3-0.6B-Q8_0.gguf");
 			progress.Reports.Should().Contain(p => p.Message.Contains("Downloading model"));
 			progress.Reports.Select(r => r.Progress).Last().Should().Be(1.0);
 		}
