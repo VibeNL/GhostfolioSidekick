@@ -2,6 +2,7 @@ using GhostfolioSidekick.AI.Agents;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -34,21 +35,14 @@ public class Program
 		// Configure the default HttpClient for all consumers
 		// Dev override: set 'DevApiBaseUrl' in appsettings.Development.json or via environment variable
 		string? devBaseUrl = builder.Configuration.GetValue<string?>("DevApiBaseUrl");
-		if (!string.IsNullOrEmpty(devBaseUrl)
-			&& builder.HostEnvironment.IsDevelopment())
-		{
-			builder.Services.AddHttpClient(string.Empty, client =>
-			{
-				client.BaseAddress = new Uri(devBaseUrl);
-			});
-		}
-		else
-		{
-			builder.Services.AddHttpClient(string.Empty, client =>
-			{
-				client.BaseAddress = new Uri(builder.HostEnvironment.BaseAddress);
-			});
-		}
+		Uri apiBaseAddress = !string.IsNullOrEmpty(devBaseUrl) && builder.HostEnvironment.IsDevelopment()
+			? new Uri(devBaseUrl)
+			: new Uri(builder.HostEnvironment.BaseAddress);
+
+		builder.Services.AddHttpClient(string.Empty, client => client.BaseAddress = apiBaseAddress);
+
+		// The server-inference client sends relative v1/* URIs and must share the default client's origin.
+		builder.Services.AddHttpClient(ServerInferenceChatClient.ClientName, client => client.BaseAddress = apiBaseAddress);
 
 		// Configure custom authentication
 		builder.Services.AddAuthorizationCore();
