@@ -86,6 +86,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		[Fact]
 		public async Task SelectModel_AlreadyLoaded_ShortCircuitsWithLoadedEvent()
 		{
+			_state.IsReady = true; // a loaded model only short-circuits when the state is actually ready
 			_state.LoadedModelPath = Path.Combine("some", "dir", "Qwen3-0.6B-Q8_0.gguf");
 
 			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q8_0.gguf"}"""), TestContext.Current.CancellationToken);

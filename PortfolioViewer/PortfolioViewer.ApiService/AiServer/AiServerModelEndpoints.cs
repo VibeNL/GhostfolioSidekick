@@ -75,7 +75,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 						string modelPath;
 						try
 						{
-							modelPath = await Task.Run(() => store.EnsureDownloadedAsync(repo, file, logger, progress: sse), context.RequestAborted);
+							// The token reaches the downloader itself so a client disconnect cancels pending HTTP/file work and releases selectGate.
+							modelPath = await Task.Run(() => store.EnsureDownloadedAsync(repo, file, logger, progress: sse, cancellationToken: context.RequestAborted), context.RequestAborted);
 						}
 						catch (Exception ex) when (ex is not OperationCanceledException)
 						{

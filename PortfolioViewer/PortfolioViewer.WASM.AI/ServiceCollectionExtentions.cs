@@ -23,8 +23,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 				s.GetRequiredService<IAiModelSelector>()
 			));
 
+			// The named client attaches the logged-in access token and never times out on its own: model downloads can take hours, so cancellation is driven by the caller's token.
+			services.AddHttpClient(ServerInferenceChatClient.ClientName)
+				.ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan)
+				.ConfigurePrimaryHttpMessageHandler(sp => new AiServerBearerTokenHandler(sp.GetRequiredService<IJSRuntime>()));
+
 			services.AddSingleton<ServerInferenceChatClient>(s => new ServerInferenceChatClient(
-				s.GetRequiredService<IHttpClientFactory>().CreateClient(string.Empty),
+				s.GetRequiredService<IHttpClientFactory>().CreateClient(ServerInferenceChatClient.ClientName),
 				s.GetRequiredService<ILogger<ServerInferenceChatClient>>(),
 				s.GetRequiredService<IAiModelSelector>()
 			));

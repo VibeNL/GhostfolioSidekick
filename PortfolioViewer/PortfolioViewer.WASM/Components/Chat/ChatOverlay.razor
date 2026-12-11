@@ -65,7 +65,7 @@
 					</div>
 				</div>
 			}
-			else if (lastProgress?.Progress < 1)
+			else if (initializing || lastProgress?.Progress < 1)
 			{
 				<!-- Loading Indicator -->
 				<div style="flex: 1; display: flex; justify-content: center; align-items: center; background-color: #f9f9f9;">

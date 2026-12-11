@@ -16,6 +16,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 	/// </summary>
 	public sealed class ServerInferenceChatClient(HttpClient httpClient, ILogger<ServerInferenceChatClient> logger, IAiModelSelector modelSelector) : ICustomChatClient
 	{
+		public const string ClientName = "ai-server";
+
 		private const string ChatCompletionsPath = "v1/chat/completions";
 		private const string ModelsStatePath = "v1/models/state";
 		private const string ModelsSelectPath = "v1/models/select";
@@ -84,7 +86,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 		{
 			var totalTextBuilder = new StringBuilder();
 
-			using var response = await httpClient.PostAsJsonAsync(ChatCompletionsPath, BuildRequest(messages), cancellationToken);
+			// ResponseHeadersRead: stream tokens as they arrive instead of buffering the whole completion.
+			using var requestMessage = new HttpRequestMessage(HttpMethod.Post, ChatCompletionsPath)
+			{
+				Content = JsonContent.Create(BuildRequest(messages))
+			};
+			using var response = await httpClient.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 			if (!response.IsSuccessStatusCode)
 			{
 				throw new HttpRequestException($"Server inference request failed with status {(int)response.StatusCode}");
@@ -221,7 +228,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 			{
 				Content = JsonContent.Create(new SelectModelRequest(option.GgufRepo, option.GgufFile), typeof(SelectModelRequest), null, JsonObject)
 			};
-			using var response = await httpClient.SendAsync(request, cancellationToken);
+			// ResponseHeadersRead: download/load progress events must stream while the server is still working.
+			using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 			if (!response.IsSuccessStatusCode)
 			{
 				throw new InvalidOperationException($"Failed to select model on the server (status {(int)response.StatusCode})");

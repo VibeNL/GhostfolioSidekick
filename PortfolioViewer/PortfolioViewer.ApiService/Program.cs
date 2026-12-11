@@ -127,10 +127,27 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
 
-			// OpenAI-compatible inference endpoints (/v1/chat/completions, /v1/models, ...) plus model management when the AI server started.
+			// OpenAI-compatible inference endpoints plus model management when the AI server started.
 			if (aiServerState is not null)
 			{
-				app.MapDotLLMEndpoints(serveUi: false);
+				// Only the routes this client needs; dotLLM's administrative routes (/v1/models/load, /v1/config, ...) stay unmapped.
+				DotLLM.Server.Endpoints.ChatCompletionEndpoint.Map(app);
+				DotLLM.Server.Endpoints.ModelEndpoint.Map(app);
+				DotLLM.Server.Endpoints.HealthEndpoint.Map(app);
+
+				// Inference and model management are resource-heavy (multi-GB downloads, shared model swaps): require the app's access token.
+				var settings = app.Services.GetRequiredService<IApplicationSettings>();
+				app.Use(async (context, next) =>
+				{
+					if (AiServerAuth.Protects(context.Request) && !AiServerAuth.IsAuthorized(context.Request, settings.GhostfolioAccessToken))
+					{
+						context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+						return;
+					}
+
+					await next();
+				});
+
 				app.MapAiServerModelEndpoints();
 			}
 

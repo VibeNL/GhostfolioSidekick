@@ -39,7 +39,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		internal IReadOnlyList<AiModelOption> ModelOptions => AiModelCatalog.Options;
 		internal string SelectedModel => selectedModel;
-		internal bool IsBusy => IsBotTyping || (initError == null && lastProgress.Progress < 1);
+		internal bool IsBusy => IsBotTyping || initializing || (initError == null && lastProgress.Progress < 1);
 		internal bool IsServerInference => inferenceModeSelector.Selected == AiInferenceMode.Server;
 		internal AiInferenceMode InferenceMode => inferenceModeSelector.Selected;
 
@@ -195,6 +195,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 			initializing = true;
 			initError = null;
+			lastProgress = new(0); // reset so the selector re-locks while the new backend initializes
 			StateHasChanged();
 
 			try
