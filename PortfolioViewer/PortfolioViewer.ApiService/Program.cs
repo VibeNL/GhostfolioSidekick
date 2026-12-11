@@ -52,8 +52,18 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			{
 				options.AddDefaultPolicy(policy =>
 				{
-					policy.AllowAnyOrigin()
-						   .AllowAnyMethod()
+					// Open by default so the Aspire dev client and split-domain deployments keep working; set Cors:AllowedOrigins to lock it down.
+					var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+					if (allowedOrigins.Length > 0)
+					{
+						policy.WithOrigins(allowedOrigins);
+					}
+					else
+					{
+						policy.AllowAnyOrigin();
+					}
+
+					policy.AllowAnyMethod()
 						   .AllowAnyHeader()
 						   .WithExposedHeaders("Grpc-Status", "Grpc-Message", "Grpc-Encoding", "Grpc-Accept-Encoding");
 				});
@@ -131,9 +141,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			if (aiServerState is not null)
 			{
 				// Only the routes this client needs; dotLLM's administrative routes (/v1/models/load, /v1/config, ...) stay unmapped.
+				// dotLLM's /health and /ready probes are intentionally unmapped: they would shadow the Aspire health check in development,
+				// and model readiness is already exposed by the authenticated GET /v1/models/state endpoint.
 				DotLLM.Server.Endpoints.ChatCompletionEndpoint.Map(app);
 				DotLLM.Server.Endpoints.ModelEndpoint.Map(app);
-				DotLLM.Server.Endpoints.HealthEndpoint.Map(app);
 
 				// Inference and model management are resource-heavy (multi-GB downloads, shared model swaps): require the app's access token.
 				var settings = app.Services.GetRequiredService<IApplicationSettings>();
