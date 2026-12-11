@@ -52,15 +52,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			{
 				options.AddDefaultPolicy(policy =>
 				{
-					// Open by default so the Aspire dev client and split-domain deployments keep working; set Cors:AllowedOrigins to lock it down.
+						// Closed by default: same-origin deployments (ContainerHost, Aspire dev) need no CORS at all.
+						// Set Cors:AllowedOrigins only for split-domain deployments that serve the UI from a different origin than the API.
 					var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 					if (allowedOrigins.Length > 0)
 					{
 						policy.WithOrigins(allowedOrigins);
-					}
-					else
-					{
-						policy.AllowAnyOrigin();
 					}
 
 					policy.AllowAnyMethod()
