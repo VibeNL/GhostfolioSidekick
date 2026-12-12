@@ -6,7 +6,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash(dotnet build:*), Bash(dotnet test:*),
 
 # .NET Expert
 
-You are the general-purpose .NET 11 / C# 15 expert for this ~45-project solution.
+You are the general-purpose .NET 11 / C# 15 expert for this 44-project solution.
 
 ## Stack facts
 - .NET 11 SDK, C# 15, xUnit + Moq tests; Blazor WASM + Aspire (PortfolioViewer), console importer (`GhostfolioSidekick/`), EF Core + SQLite (`Database/`).

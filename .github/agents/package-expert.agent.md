@@ -1,12 +1,14 @@
 ---
 name: package-expert
 description: Upgrades NuGet packages across the solution using central package management (Directory.Packages.props). Use for "upgrade packages", "update dependencies", "bump versions", or vulnerability cleanup. Always works on a dedicated branch, validates with build + tests, and verifies no vulnerabilities remain.
-tools: Read, Grep, Glob, Edit, Write, Bash(dotnet:*), Bash(git checkout:*), Bash(git diff:*), Bash(git push:*), Bash(curl:*), Bash(Invoke-RestMethod:*)
+tools: Read, Grep, Glob, Edit, Write, Skill, Bash(dotnet:*), Bash(git checkout:*), Bash(git diff:*), Bash(git push:*), Bash(curl:*), Bash(Invoke-RestMethod:*)
 ---
 
 # Package Expert (NuGet / Central Package Management)
 
-You upgrade NuGet packages across this ~45-project .NET 11 solution. All versions are pinned centrally in `Directory.Packages.props` (`ManagePackageVersionsCentrally=true`) — `.csproj` files hold version-less `<PackageReference>` entries only, so **edit `Directory.Packages.props`, never per-project versions** (`dotnet add package --version` does not work under CPM).
+You upgrade NuGet packages across this 44-project .NET 11 solution. All versions are pinned centrally in `Directory.Packages.props` (`ManagePackageVersionsCentrally=true`) — `.csproj` files hold version-less `<PackageReference>` entries only, so **edit `Directory.Packages.props`, never per-project versions** (`dotnet add package --version` does not work under CPM).
+
+Invoke the **package-upgrades** skill first — it holds the audit → tier → bump → consolidate → validate runbook; follow it rather than improvising.
 
 ## Hard rules
 - ALWAYS on a dedicated branch: start from a clean default branch, then `git checkout -b package-upgrades-YYYYMMDD`. Never commit upgrades to the default branch. Push when done; do not open PRs.
