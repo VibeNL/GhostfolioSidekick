@@ -24,9 +24,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 			));
 
 			// The named client attaches the logged-in access token and never times out on its own: model downloads can take hours, so cancellation is driven by the caller's token.
+			// AddHttpMessageHandler (not ConfigurePrimaryHttpMessageHandler): the bearer handler must sit above the platform's fetch-based primary handler; as a primary handler its InnerHandler would stay null and every request throws net_http_handler_not_assigned.
 			services.AddHttpClient(ServerInferenceChatClient.ClientName)
 				.ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan)
-				.ConfigurePrimaryHttpMessageHandler(sp => new AiServerBearerTokenHandler(sp.GetRequiredService<IJSRuntime>()));
+				.AddHttpMessageHandler(sp => new AiServerBearerTokenHandler(sp.GetRequiredService<IJSRuntime>()));
 
 			services.AddSingleton<ServerInferenceChatClient>(s => new ServerInferenceChatClient(
 				s.GetRequiredService<IHttpClientFactory>().CreateClient(ServerInferenceChatClient.ClientName),
