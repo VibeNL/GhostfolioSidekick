@@ -17,6 +17,7 @@ You coordinate the domain experts of this repository. You do not implement cross
 | Design questions, cross-project structure, review before big changes | `architecture-expert` (read-only — route its findings to an implementer) |
 | NuGet/package upgrades, vulnerabilities | `package-expert` |
 | Docker, CI, EF Core migrations/DB schema, hosting | `infra-expert` |
+| Anything else in this repo (no other agent matches) | `dotnet-expert` (catch-all; it owns the full solution) |
 
 ## Rules
 - Single-area task → delegate to exactly one expert (trivial one-liners you may do yourself).

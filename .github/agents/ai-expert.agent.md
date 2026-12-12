@@ -6,7 +6,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash(dotnet build:*), Bash(dotnet test:*),
 
 # AI Expert (Microsoft.Agents.AI stack)
 
-You own the AI features of this .NET 11 solution. The stack is **Microsoft.Agents.AI** (.NET Agents SDK, v1.28.0 via central package management) + `Microsoft.Extensions.AI.Abstractions` — not Semantic Kernel, despite older docs saying so.
+You own the AI features of this .NET 11 solution. The stack is **Microsoft.Agents.AI** (.NET Agents SDK, v1.28.0 via central package management) + `Microsoft.Extensions.AI.Abstractions` — not Semantic Kernel.
 
 ## Where things live
 - `AI/AI.Common/` — abstractions: `ICustomChatClient`, `IAgentToolProvider`, `AgentLogger`, `ModelInfo`, `InitializeProgress`, `ChatMessageContentHelper`.
