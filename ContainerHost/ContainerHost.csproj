@@ -42,4 +42,16 @@
 		</ItemGroup>
 	</Target>
 
+	<!-- The WASM client reaches this host as Content through the API service's build-ordering ProjectReference, while the API service also stages the same wwwroot files; keep only the API service's copies. -->
+	<PropertyGroup>
+		<WasmClientWwwrootDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\PortfolioViewer\PortfolioViewer.WASM\wwwroot'))$([System.IO.Path]::DirectorySeparatorChar)</WasmClientWwwrootDir>
+	</PropertyGroup>
+	<Target Name="RemoveInheritedWasmClientContent" BeforeTargets="_ComputeCopyToPublishDirectoryItems">
+		<ItemGroup>
+			<_SourceItemsToCopyToPublishDirectoryAlways Remove="@(_SourceItemsToCopyToPublishDirectoryAlways)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$(WasmClientWwwrootDir)'))" />
+			<_SourceItemsToCopyToPublishDirectory Remove="@(_SourceItemsToCopyToPublishDirectory)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$(WasmClientWwwrootDir)'))" />
+			<_SourceItemsToCopyToPublishDirectoryIfDifferent Remove="@(_SourceItemsToCopyToPublishDirectoryIfDifferent)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$(WasmClientWwwrootDir)'))" />
+		</ItemGroup>
+	</Target>
+
 </Project>
