@@ -20,6 +20,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		private bool IsBotTyping;
 		private bool IsInitialized; // Flag to track initialization
 		private bool initializing;  // An initialization is in flight (prevents concurrent runs)
+		private string? initializedSelection; // SelectionValue that IsInitialized refers to; a selection change makes it stale
 		private string? initError;   // Last initialization failure, shown instead of the loading indicator
 		private bool wakeLockActive; // Track wake lock status
 
@@ -39,7 +40,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		internal IReadOnlyList<AiModelOption> ModelOptions => AiModelCatalog.Options;
 		internal string SelectedModel => selectedModel;
-		internal bool IsBusy => IsBotTyping || initializing || (initError == null && lastProgress.Progress < 1);
+		// The selector locks only while a backend is actually starting up; picking a model before the first message must stay possible.
+		internal bool IsBusy => IsBotTyping || initializing;
 		internal bool IsServerInference => inferenceModeSelector.Selected == AiInferenceMode.Server;
 		internal AiInferenceMode InferenceMode => inferenceModeSelector.Selected;
 
@@ -114,15 +116,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 				Console.WriteLine($"Failed to persist AI selection: {ex.Message}");
 			}
 
-			StateHasChanged(); // Refresh header — badge and disabled state depend on the selection
-
-			if (!IsInitialized)
+			// The badge describes the running model, so a selection change makes it stale until the next message re-initializes.
+			if (IsInitialized && initializedSelection != SelectionValue(inferenceModeSelector.Selected, selectedModel))
 			{
-				_ = InitializeLlmAsync(); // start or retry initialization with the new backend/model
-				return;
+				effectiveModelId = null;
 			}
-
-			await InitializeLlmAsync();
 		}
 
 		private void ClearChat()
@@ -138,13 +136,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 			if (IsOpen)
 			{
-				// Request wake lock when chat is opened
+				// Request wake lock when chat is opened. The model itself is not loaded here:
+				// it starts downloading on the first sent message, so opening the chat stays instant.
 				await RequestWakeLock();
-
-				if (!IsInitialized && !initializing)
-				{
-					_ = InitializeLlmAsync();
-				}
 			}
 			else
 			{
@@ -202,6 +196,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			{
 				await orchestrator.InitializeAsync(progress);
 				IsInitialized = true;
+				initializedSelection = SelectionValue(inferenceModeSelector.Selected, selectedModel);
 				await RefreshEffectiveModelAsync();
 			}
 			catch (Exception e)
@@ -245,8 +240,24 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 
 		private async Task StreamPromptRequest()
 		{
-			// Capture the user's input
 			var input = CurrentMessage;
+			if (string.IsNullOrWhiteSpace(input))
+			{
+				return; // don't start a model download for an empty message
+			}
+
+			// The backend initializes on the first sent message (or when the selection changed since),
+			// so picking a model never triggers a download by itself.
+			var selection = SelectionValue(inferenceModeSelector.Selected, selectedModel);
+			if (!IsInitialized || initializedSelection != selection)
+			{
+				await InitializeLlmAsync();
+			}
+
+			if (!IsInitialized)
+			{
+				return; // initialization failed — the error panel is shown and the message stays in the input
+			}
 
 			// Add the user's message to the chat
 			CurrentMessage = ""; // Clear the input field
