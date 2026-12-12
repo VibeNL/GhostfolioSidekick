@@ -8,7 +8,7 @@ namespace GhostfolioSidekick.AI.Common
 
 		ChatMode ChatMode { get; set; }
 
-		Task InitializeAsync(IProgress<InitializeProgress> OnProgress);
+		Task InitializeAsync(IProgress<InitializeProgress> OnProgress, CancellationToken cancellationToken = default);
 
 		/// <summary>Returns the id of the model currently loaded by the client, or null when unknown.</summary>
 		Task<string?> GetLoadedModelAsync() => Task.FromResult<string?>(null);

@@ -1,11 +1,14 @@
+using DotLLM.Server;
 using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
+using GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using GhostfolioSidekick.PortfolioViewer.ServiceDefaults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
 using Scalar.AspNetCore;
 using System.Diagnostics.CodeAnalysis;
 
@@ -49,8 +52,15 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			{
 				options.AddDefaultPolicy(policy =>
 				{
-					policy.AllowAnyOrigin()
-						   .AllowAnyMethod()
+						// Closed by default: same-origin deployments (ContainerHost, Aspire dev) need no CORS at all.
+						// Set Cors:AllowedOrigins only for split-domain deployments that serve the UI from a different origin than the API.
+					var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+					if (allowedOrigins.Length > 0)
+					{
+						policy.WithOrigins(allowedOrigins);
+					}
+
+					policy.AllowAnyMethod()
 						   .AllowAnyHeader()
 						   .WithExposedHeaders("Grpc-Status", "Grpc-Message", "Grpc-Encoding", "Grpc-Accept-Encoding");
 				});
@@ -83,6 +93,21 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.SuppressAsyncSuffixInActionNames = false;
 			});
 
+			// Server-side LLM inference (dotLLM), always started with the service.
+			// Loaded synchronously at startup so API and sidecar share one process; failures are non-fatal.
+			var aiServerLoggerFactory = LoggerFactory.Create(logging =>
+			{
+				logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
+				logging.AddConsole();
+			});
+			var aiServerState = AiServerHost.TryStart(builder.Configuration, aiServerLoggerFactory.CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer"));
+
+			if (aiServerState is not null)
+			{
+				builder.Services.AddDotLLM(aiServerState);
+				builder.Services.AddSingleton<IGgufModelStore, GgufModelStore>();
+			}
+
 			var app = builder.Build();
 
 			app.UseCors();
@@ -92,7 +117,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 
 			// Use HTTPS redirection if needed
 			app.UseRouting();
-			
 			// Enable gRPC-Web for browser compatibility
 			app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
 
@@ -105,11 +129,36 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				}
 				);
 			}
-						
 			// Map gRPC services
 			app.MapGrpcService<SyncGrpcService>().EnableGrpcWeb();
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
+
+			// OpenAI-compatible inference endpoints plus model management when the AI server started.
+			if (aiServerState is not null)
+			{
+				// Only the routes this client needs; dotLLM's administrative routes (/v1/models/load, /v1/config, ...) stay unmapped.
+				// dotLLM's /health and /ready probes are intentionally unmapped: they would shadow the Aspire health check in development,
+				// and model readiness is already exposed by the authenticated GET /v1/models/state endpoint.
+				DotLLM.Server.Endpoints.ChatCompletionEndpoint.Map(app);
+				DotLLM.Server.Endpoints.ModelEndpoint.Map(app);
+
+				// Inference and model management are resource-heavy (multi-GB downloads, shared model swaps): require the app's access token.
+				var settings = app.Services.GetRequiredService<IApplicationSettings>();
+				app.Use(async (context, next) =>
+				{
+					if (AiServerAuth.Protects(context.Request) && !AiServerAuth.IsAuthorized(context.Request, settings.GhostfolioAccessToken))
+					{
+						context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+						return;
+					}
+
+					await next();
+				});
+
+				app.MapAiServerModelEndpoints();
+			}
+
 			app.MapDefaultEndpoints();
 
 			// Static files and fallback should come last

@@ -23,6 +23,6 @@ namespace GhostfolioSidekick.Model.Activities.Types
 
 		public List<Money> Fees { get; set; } = [];
 
-		public IReadOnlyList<Money> Costs => Fees;
+		public IReadOnlyList<Money> GetCosts() => Fees;
 	}
 }

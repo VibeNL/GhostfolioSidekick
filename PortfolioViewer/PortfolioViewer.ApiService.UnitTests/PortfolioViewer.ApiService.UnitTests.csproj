@@ -15,7 +15,6 @@
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
 		<PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
-		<PackageReference Include="Microsoft.Extensions.Logging" />
 		<PackageReference Include="Microsoft.NET.Test.Sdk" />
 		<PackageReference Include="Moq" />
 		<PackageReference Include="xunit.v3" />
@@ -27,6 +26,11 @@
 	<ItemGroup>
 		<Using Include="Xunit" />
 	</ItemGroup>
+	<ItemGroup>
+		<!-- Needed to host the API service on TestServer in unit tests (WebApplication, GetTestClient) -->
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+	</ItemGroup>
+
 	<ItemGroup>
 		<ProjectReference Include="..\PortfolioViewer.ApiService\PortfolioViewer.ApiService.csproj" />
 	</ItemGroup>

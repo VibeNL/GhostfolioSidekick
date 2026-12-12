@@ -16,6 +16,13 @@
 		<ProjectReference Include="..\PortfolioViewer\PortfolioViewer.ApiService\PortfolioViewer.ApiService.csproj" />
 	</ItemGroup>
 
+	<!-- Exclude DotLLM.Server's bundled chat UI static assets (flow in transitively via the API service): the UI is served from embedded resources and we map endpoints with serveUi:false, so they would only conflict with our own wwwroot/index.html -->
+	<Target Name="ExcludeDotLlmServerStaticWebAssets" BeforeTargets="GenerateStaticWebAssetsManifest">
+		<ItemGroup>
+			<StaticWebAsset Remove="@(StaticWebAsset)" Condition="$([System.String]::Equals('%(SourceId)', 'DotLLM.Server'))" />
+		</ItemGroup>
+	</Target>
+
 	<!-- The API service's dev-only Blazor hot-reload browser tools assets cannot resolve endpoints when flowing into this project (breaks JS module validation and compression negotiation). They are never published, so drop them from static web asset resolution. -->
 	<Target Name="RemoveReferencedHotReloadAssets" AfterTargets="ResolveReferencedProjectsStaticWebAssets">
 		<ItemGroup>
@@ -32,6 +39,18 @@
 			<_SourceItemsToCopyToPublishDirectoryIfDifferent Remove="@(_SourceItemsToCopyToPublishDirectoryIfDifferent)" Condition="'%(TargetPath)' == 'appsettings.json'" />
 			<!-- Re-add this host's merged config, which was removed along with the inherited ones. -->
 			<_SourceItemsToCopyToPublishDirectory Include="$(MSBuildProjectDirectory)\appsettings.json" TargetPath="appsettings.json" />
+		</ItemGroup>
+	</Target>
+
+	<!-- The WASM client reaches this host as Content through the API service's build-ordering ProjectReference, while the API service also stages the same wwwroot files; keep only the API service's copies. -->
+	<PropertyGroup>
+		<WasmClientWwwrootDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\PortfolioViewer\PortfolioViewer.WASM\wwwroot'))$([System.IO.Path]::DirectorySeparatorChar)</WasmClientWwwrootDir>
+	</PropertyGroup>
+	<Target Name="RemoveInheritedWasmClientContent" BeforeTargets="_ComputeCopyToPublishDirectoryItems">
+		<ItemGroup>
+			<_SourceItemsToCopyToPublishDirectoryAlways Remove="@(_SourceItemsToCopyToPublishDirectoryAlways)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$(WasmClientWwwrootDir)'))" />
+			<_SourceItemsToCopyToPublishDirectory Remove="@(_SourceItemsToCopyToPublishDirectory)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$(WasmClientWwwrootDir)'))" />
+			<_SourceItemsToCopyToPublishDirectoryIfDifferent Remove="@(_SourceItemsToCopyToPublishDirectoryIfDifferent)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$(WasmClientWwwrootDir)'))" />
 		</ItemGroup>
 	</Target>
 

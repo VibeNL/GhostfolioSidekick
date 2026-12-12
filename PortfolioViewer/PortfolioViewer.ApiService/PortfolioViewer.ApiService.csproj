@@ -10,6 +10,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\..\AI\AI.Common\AI.Common.csproj" />
 		<ProjectReference Include="..\..\Configuration\Configuration.csproj" />
 		<ProjectReference Include="..\..\Database\Database.csproj" />
 		<ProjectReference Include="..\..\Model\Model.csproj" />
@@ -18,6 +19,8 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- Server-side LLM inference (OpenAI-compatible /v1/chat/completions), always started with the service -->
+		<PackageReference Include="DotLLM.Server" />
 		<PackageReference Include="Grpc.Net.Client" />
 		<PackageReference Include="Grpc.Tools" />
 		<PackageReference Include="HtmlAgilityPack" />
@@ -27,8 +30,68 @@
 		<PackageReference Include="Grpc.AspNetCore.Web" />
 	</ItemGroup>
 
+	<!-- The AiServer folder hosts the dotLLM inference server. Its startup path runs in-process during the UI tests but cannot be covered by unit tests, so it is excluded from coverage like the WASM client. -->
+	<ItemGroup>
+		<SonarQubeSetting Include="sonar.coverage.exclusions">
+			<Value>**/AiServer/**</Value>
+		</SonarQubeSetting>
+	</ItemGroup>
+
 	<ItemGroup>
 		<Protobuf Include="Protos\sync.proto" GrpcServices="Server" />
 	</ItemGroup>
+
+	<Target Name="ExcludeDotLlmServerStaticWebAssets" BeforeTargets="GenerateStaticWebAssetsManifest">
+		<!-- Exclude DotLLM.Server's bundled chat UI static assets: the UI is served from embedded resources and we map endpoints with serveUi:false, so they would only conflict with our own wwwroot/index.html -->
+		<ItemGroup>
+			<StaticWebAsset Remove="@(StaticWebAsset)" Condition="$([System.String]::Equals('%(SourceId)', 'DotLLM.Server'))" />
+		</ItemGroup>
+	</Target>
+
+	<Target Name="ExcludeWasmClientStaticWebAssets" BeforeTargets="GenerateStaticWebAssetsManifest">
+		<!-- The WASM client is staged into this project's wwwroot by StageWasmClientForApiService; the assets flowing through the ProjectReference would conflict with those copies. -->
+		<ItemGroup>
+			<StaticWebAsset Remove="@(StaticWebAsset)" Condition="$([System.String]::Equals('%(SourceId)', 'GhostfolioSidekick.PortfolioViewer.WASM'))" />
+		</ItemGroup>
+	</Target>
+
+	<!-- Serve the WASM client from this service so dev (Aspire AppHost) and ContainerHost runs are same-origin, matching production Docker. -->
+	<PropertyGroup>
+		<WasmClientProjectDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\PortfolioViewer.WASM'))</WasmClientProjectDir>
+		<!-- No trailing separator: a backslash right before the closing quote in the publish command would escape it on Windows. -->
+		<WasmClientStagingDir>$(BaseIntermediateOutputPath)wasm-client-publish</WasmClientStagingDir>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- Build ordering only: the WASM client must be built before we stage its publish output. -->
+		<ProjectReference Include="..\PortfolioViewer.WASM\PortfolioViewer.WASM.csproj" ReferenceOutputAssembly="false" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- WASM client sources that affect the published output (build artifacts excluded so up-to-date builds stay cheap). -->
+		<WasmClientSources Include="$(WasmClientProjectDir)\**\*.cs;$(WasmClientProjectDir)\**\*.razor;$(WasmClientProjectDir)\**\*.ts;$(WasmClientProjectDir)\**\*.js;$(WasmClientProjectDir)\**\*.css;$(WasmClientProjectDir)\**\*.json;$(WasmClientProjectDir)\**\*.csproj"
+			Exclude="$(WasmClientProjectDir)\bin\**;$(WasmClientProjectDir)\obj\**;$(WasmClientProjectDir)\node_modules\**" />
+	</ItemGroup>
+
+	<!-- Invoked by StageWasmClientForApiService; Inputs/Outputs make the publish incremental (skipped while WASM sources are unchanged). -->
+	<Target Name="PublishWasmClientForApiService"
+			Inputs="@(WasmClientSources)"
+			Outputs="$(WasmClientStagingDir)\.wasm-publish-stamp-$(Configuration)">
+		<Exec Command="dotnet publish &quot;$(WasmClientProjectDir)\PortfolioViewer.WASM.csproj&quot; -c $(Configuration) -o &quot;$(WasmClientStagingDir)&quot; /p:PublishTrimmed=false" />
+		<!-- Stamp only after a successful publish so an interrupted run republishes next time. -->
+		<WriteLinesToFile File="$(WasmClientStagingDir)\.wasm-publish-stamp-$(Configuration)" Lines="published" Overwrite="true" />
+	</Target>
+
+	<Target Name="StageWasmClientForApiService" AfterTargets="Build">
+		<MSBuild Projects="$(MSBuildProjectFullPath)" Targets="PublishWasmClientForApiService" />
+		<Error Condition="!Exists('$(WasmClientStagingDir)\wwwroot\index.html')" Text="Published WASM client is missing wwwroot/index.html in $(WasmClientStagingDir). Delete the obj/wasm-client-publish folder and rebuild." />
+		<ItemGroup>
+			<WasmClientFiles Include="$(WasmClientStagingDir)\wwwroot\**\*" />
+		</ItemGroup>
+		<!-- Replace (not merge) so removed/renamed client files never linger. -->
+		<RemoveDir Directories="$(ProjectDir)wwwroot;$(OutDir)wwwroot" />
+		<Copy SourceFiles="@(WasmClientFiles)" DestinationFolder="$(ProjectDir)wwwroot\%(RecursiveDir)" />
+		<Copy SourceFiles="@(WasmClientFiles)" DestinationFolder="$(OutDir)wwwroot\%(RecursiveDir)" />
+	</Target>
 
 </Project>

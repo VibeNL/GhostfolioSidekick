@@ -20,6 +20,9 @@ COPY ["PortfolioViewer/PortfolioViewer.WASM/PortfolioViewer.WASM.csproj", "Portf
 COPY ["GhostfolioSidekick/GhostfolioSidekick.csproj", "GhostfolioSidekick/"]
 # Central package management: versions live here, so it must exist before restore
 COPY ["Directory.Packages.props", "./"]
+# NuGet.config adds the local dotLLM feed (packages/dotllm); both must exist before restore
+COPY ["NuGet.config", "./"]
+COPY ["packages/dotllm/*.nupkg", "packages/dotllm/"]
 
 RUN dotnet restore -a "$TARGETARCH" "PortfolioViewer.ApiService/PortfolioViewer.ApiService.csproj" && \
     dotnet restore -a "$TARGETARCH" "PortfolioViewer.WASM/PortfolioViewer.WASM.csproj" && \
