@@ -6,7 +6,7 @@
 
 1. **GhostfolioSidekick** - Docker container, auto-imports broker/crypto transactions to Ghostfolio hourly
 2. **PortfolioViewer** - Blazor WebAssembly + .NET Aspire for portfolio analysis/visualization
-3. **AI Components** - Semantic Kernel + Web LLM for chat
+3. **AI Components** - Microsoft.Agents.AI agents/tools + WebLLM chat client
 4. **Supporting Libraries** - Parsers, DB, API integrations, utilities
 
 **Size**: 44 projects, single solution  
@@ -82,6 +82,7 @@ Runs API service + sidekick importer in one process.
 ├── GhostfolioSidekick.slnx               # Solution file (XML format)
 │
 ├── GhostfolioSidekick/                   # Main console application (entry point)
+├── ContainerHost/                        # Unified single-process host (API service + sidekick; Docker image entry)
 ├── PortfolioViewer/                      # Blazor WASM viewer application
 │   ├── PortfolioViewer.AppHost/         # .NET Aspire orchestration (Program.cs is entry point)
 │   ├── PortfolioViewer.WASM/            # Blazor WebAssembly client (uses Aspire4Wasm)
@@ -92,11 +93,10 @@ Runs API service + sidekick importer in one process.
 │   ├── PortfolioViewer.WASM.AI/         # AI integration (WebLLM chat)
 │   └── *UnitTests/                      # Test projects (xUnit)
 │
-├── AI/                                   # AI components using Semantic Kernel
-│   ├── AI.Agents/                       # AI agent implementations
-│   ├── AI.Functions/                    # AI function definitions
-│   ├── AI.Server/                       # AI server component
-│   └── AI.Common/                       # Shared AI logic
+├── AI/                                   # AI components (Microsoft.Agents.AI)
+│   ├── AI.Common/                       # Shared abstractions (chat client, tool provider)
+│   ├── AI.Functions/                    # Agent tools/functions
+│   └── AI.Agents/                       # Orchestration + agent factory
 │
 ├── Database/                            # Entity Framework Core with SQLite
 ├── GhostfolioAPI/                       # Client for Ghostfolio REST API
@@ -107,7 +107,9 @@ Runs API service + sidekick importer in one process.
 ├── PerformanceCalculations/             # Portfolio performance calculations
 ├── Cryptocurrency/                      # Crypto-specific logic
 ├── Utilities/                           # Common utilities
-└── Tools/                               # Utility tools (ScraperUtilities)
+├── Tools/                               # Utility tools (ScraperUtilities)
+├── packages/                            # Local NuGet packages (DotLLM nupkgs)
+└── <Area>.UnitTests/                    # xUnit test project per area (top level, e.g. Parsers.UnitTests)
 
 ### Key Architectural Patterns
 
@@ -125,6 +127,7 @@ Runs API service + sidekick importer in one process.
 
 - **`.editorconfig`**: Tabs (size 4), CRLF, UTF-8. Follow strictly.
 - **`Directory.Build.props`**: `TreatWarningsAsErrors=true` globally - warnings block builds.
+- **`Directory.Packages.props`**: Central package management — all dependency versions live here; never inline `Version=` in `.csproj`.
 - **`GlobalSuppressions.cs`**: Code analysis suppressions (root).
 - **`appsettings.json`**: Settings in `GhostfolioSidekick/` + `PortfolioViewer.ApiService/`.
 
@@ -135,6 +138,7 @@ Runs API service + sidekick importer in one process.
 - **Context**: `DatabaseContext` in `Database/`
 - **Add Migration**: `dotnet ef migrations add <name> --project Database`
 - **CRITICAL**: Always use `dotnet ef migrations add` for EF Core migrations. Never manually write migration files — the tooling generates correct snapshot diffs, rename operations, and Down methods. After adding, verify the generated migration matches the model state.
+- **Skill**: `efcore-migrations` holds the full migration runbook (generate → verify snapshot → tests).
 - **Update DB**: Apps handle migrations at startup
 
 ### Testing Infrastructure
@@ -231,7 +235,7 @@ Before submit:
 
 - **README.md**: Setup, config format, supported brokers
 - **Documentation/Parsers/**: Parser docs
-- **Examples/**: Config examples
+- **Skills** (`.github/skills/`): on-demand runbooks — `uitest`, `efcore-migrations`, `package-upgrades`, `new-broker-parser`
 - **GitHub Workflow**: `.github/workflows/docker-publish.yml` - definitive build/deploy
 - **Dockerfile**: Prod deploy; ContainerHost runs API service + sidekick in one process (chiseled runtime image)
 
