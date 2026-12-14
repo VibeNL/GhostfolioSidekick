@@ -81,7 +81,7 @@
 						</span>
 
 
-						@if (!string.IsNullOrWhiteSpace(lastProgress.Message))
+						@if (!string.IsNullOrWhiteSpace(lastProgress?.Message))
 						{
 							<span style="font-size: 8px; color: #555;">
 								@($"({lastProgress.Message})")
