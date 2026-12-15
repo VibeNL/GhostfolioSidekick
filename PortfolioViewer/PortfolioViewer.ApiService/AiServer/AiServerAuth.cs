@@ -12,8 +12,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 	{
 		private const string BearerPrefix = "Bearer ";
 
-		/// <summary>True for requests to the protected inference-server surface (/v1: proxied completions + model management).</summary>
-		public static bool Protects(HttpRequest request) => request.Path.StartsWithSegments("/v1");
+		/// <summary>True for requests to the protected inference-server surface (/v1: proxied completions + model management). Case-insensitive, mirroring ASP.NET Core route matching.</summary>
+		public static bool Protects(HttpRequest request) => request.Path.StartsWithSegments("/v1", StringComparison.OrdinalIgnoreCase);
 
 		/// <summary>True when the request carries a Bearer token equal to the configured access token.</summary>
 		public static bool IsAuthorized(HttpRequest request, string? configuredToken)

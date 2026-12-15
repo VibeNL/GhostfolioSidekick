@@ -167,9 +167,18 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			else
 			{
 				// Server-side inference is not configured: answer /v1 explicitly instead of letting the SPA fallback return HTML with 200.
-				app.Map("/v1/{*path}", () => Results.Json(
-					new { error = "Server-side AI inference is not configured (set AiServer:BaseUrl)." },
-					statusCode: StatusCodes.Status503ServiceUnavailable));
+				app.Use(async (context, next) =>
+				{
+					// Reuse the auth guard's predicate so the protected surface stays defined in one place; case-insensitive like route matching.
+					if (!AiServerAuth.Protects(context.Request))
+					{
+						await next();
+						return;
+					}
+
+					context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+					await context.Response.WriteAsJsonAsync(new { error = "Server-side AI inference is not configured (set AiServer:BaseUrl)." });
+				});
 			}
 
 			app.MapDefaultEndpoints();

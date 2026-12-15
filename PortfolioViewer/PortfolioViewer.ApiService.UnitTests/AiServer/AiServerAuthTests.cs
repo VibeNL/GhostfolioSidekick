@@ -25,12 +25,14 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		[Theory]
 		[InlineData("/v1/models/state")]
 		[InlineData("/v1/chat/completions")]
+		[InlineData("/V1/Models/State")] // route matching is case-insensitive
 		public void Protects_InferenceServerPaths_ReturnsTrue(string path) => AiServerAuth.Protects(CreateRequest(path)).Should().BeTrue();
 
 		[Theory]
 		[InlineData("/api/valuations")]
 		[InlineData("/")]
 		[InlineData("/v1x/models")] // segment boundary, not the /v1 prefix
+		[InlineData("/V1x/models")] // case-insensitive but still a different first segment
 		public void Protects_OtherPaths_ReturnsFalse(string path) => AiServerAuth.Protects(CreateRequest(path)).Should().BeFalse();
 
 		[Fact]
