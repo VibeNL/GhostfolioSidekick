@@ -1,6 +1,7 @@
 using DotLLM.Server;
 using GhostfolioSidekick.AI.Common;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -75,8 +76,20 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 						string modelPath;
 						try
 						{
-							// The token reaches the downloader itself so a client disconnect cancels pending HTTP/file work and releases selectGate.
-							modelPath = await Task.Run(() => store.EnsureDownloadedAsync(repo, file, logger, progress: sse, cancellationToken: context.RequestAborted), context.RequestAborted);
+							// Progress frames are drained on the request thread so the downloader's callback never blocks on response I/O.
+							var drainProgress = sse.DrainProgressEventsAsync();
+							try
+							{
+								// The token reaches the downloader itself so a client disconnect cancels pending HTTP/file work and releases selectGate.
+								modelPath = await Task.Run(() => store.EnsureDownloadedAsync(repo, file, logger, progress: sse, cancellationToken: context.RequestAborted), context.RequestAborted);
+							}
+							finally
+							{
+								sse.CompleteProgressEvents();
+
+								// Drain before the next event so buffered progress frames keep their order; a client disconnect surfaces as OperationCanceledException.
+								await drainProgress;
+							}
 						}
 						catch (Exception ex) when (ex is not OperationCanceledException)
 						{
@@ -119,7 +132,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 
 		/// <summary>
 		/// Writes SSE events for the model selection stream and reports download progress as percent-bucketed events.
-		/// All writes are serialized so events never interleave.
+		/// Progress frames are queued by the downloader's callback thread and drained on the request thread, so no
+		/// sync-over-async bridge blocks the download; all writes are serialized so events never interleave.
 		/// </summary>
 		private sealed class SseStreamWriter : IProgress<(long BytesDownloaded, long? TotalBytes)>
 		{
@@ -127,8 +141,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 			private readonly HttpContext _context;
 			private int _lastBucket;
 
+			// Bucketing caps the queue at ~20 frames per download, so an unbounded channel cannot grow without bound.
+			private readonly Channel<string> _progressEvents = Channel.CreateUnbounded<string>();
+
 			public SseStreamWriter(HttpContext context) => _context = context;
 
+			/// <summary>Called from the downloader's thread: queue a progress frame without blocking on response I/O.</summary>
 			public void Report((long BytesDownloaded, long? TotalBytes) value)
 			{
 				var (bytes, total) = value;
@@ -140,18 +158,35 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 					return;
 				_lastBucket = bucket;
 
-				WriteEvent("progress", new { phase = "download", percent = bucket * 5 }).GetAwaiter().GetResult();
+				_progressEvents.Writer.TryWrite(FormatEvent("progress", new { phase = "download", percent = bucket * 5 }));
 			}
 
-			public async Task WriteEventAsync(string name, object? payload) => await WriteEvent(name, payload);
+			public async Task WriteEventAsync(string name, object? payload) => await WriteFrameAsync(FormatEvent(name, payload));
 
-			private async Task WriteEvent(string name, object? payload)
+			/// <summary>Completes the progress queue so <see cref="DrainProgressEventsAsync"/> finishes after the last frame.</summary>
+			public void CompleteProgressEvents() => _progressEvents.Writer.TryComplete();
+
+			/// <summary>Writes queued progress frames to the response until the writer is completed.</summary>
+			public async Task DrainProgressEventsAsync()
+			{
+				await foreach (var frame in _progressEvents.Reader.ReadAllAsync(_context.RequestAborted))
+				{
+					await WriteFrameAsync(frame);
+				}
+			}
+
+			private static string FormatEvent(string name, object? payload)
 			{
 				var data = payload is null ? "{}" : JsonSerializer.Serialize(payload);
+				return $"event: {name}\ndata: {data}\n\n";
+			}
+
+			private async Task WriteFrameAsync(string frame)
+			{
 				await _gate.WaitAsync(_context.RequestAborted).ConfigureAwait(false);
 				try
 				{
-					await _context.Response.WriteAsync($"event: {name}\ndata: {data}\n\n", _context.RequestAborted).ConfigureAwait(false);
+					await _context.Response.WriteAsync(frame, _context.RequestAborted).ConfigureAwait(false);
 					// Flush per event: development response buffering (64KB) would otherwise delay the whole stream.
 					await _context.Response.Body.FlushAsync(_context.RequestAborted).ConfigureAwait(false);
 				}

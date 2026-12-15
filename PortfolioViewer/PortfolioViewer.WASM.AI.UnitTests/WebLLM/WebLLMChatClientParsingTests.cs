@@ -437,6 +437,34 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().ContainSingle(c => c.Name == "some_tool");
 		}
 
+		[Fact]
+		public async Task GetStreamingResponseAsync_WithMalformedToolCallTwice_EmitsFallbackMessage()
+		{
+			var calls = new List<object?[]>();
+			_mockModule
+				.Setup(m => m.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>("completeStreamWebLLM", It.IsAny<object[]>()))
+				.Callback<string, object[]>((_, args) =>
+				{
+					calls.Add(args);
+					EnqueueTextChunk("""{"tool_calls": [""");
+					EnqueueStreamComplete();
+				})
+				.ReturnsAsync(default(Microsoft.JSInterop.Infrastructure.IJSVoidResult)!);
+
+			var tool = AIFunctionFactory.Create((string p) => Task.FromResult("result"), "some_tool");
+			var options = new ChatOptions { Tools = [tool] };
+
+			var updates = new List<ChatResponseUpdate>();
+			await foreach (var u in _client.GetStreamingResponseAsync([new(ChatRole.User, "Hi")], options, TestContext.Current.CancellationToken))
+			{
+				updates.Add(u);
+			}
+
+			calls.Should().HaveCount(2);
+			string.Concat(updates.Select(u => u.Text)).Should().Be(ToolEnvelope.MalformedToolCallFallbackMessage);
+			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().BeEmpty();
+		}
+
 		// ── Tool-result follow-up (tools stripped for the prose answer) ─────────────
 
 		[Fact]

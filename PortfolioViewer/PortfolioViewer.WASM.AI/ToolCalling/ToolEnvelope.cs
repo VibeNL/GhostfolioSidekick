@@ -58,6 +58,9 @@ Otherwise answer normally.
 		/// <summary>Correction hint appended when the model produced a malformed tool-call JSON.</summary>
 		public const string RetryHint = "Your previous reply was not valid JSON. Reply again with ONLY the JSON object {\"tool_calls\":[...]} in the exact format specified.";
 
+		/// <summary>Shown to the user when the model still fails to produce valid tool-call JSON after the correction retry.</summary>
+		public const string MalformedToolCallFallbackMessage = "Sorry, I couldn't process that request. Please try again.";
+
 		private static readonly JsonSerializerOptions FunctionSchemaJsonOptions = new() { WriteIndented = false };
 
 		// An explicit empty list is a valid "no tool needed" reply, not a malformed call.
@@ -196,9 +199,17 @@ Otherwise answer normally.
 			var totalText = totalTextBuilder.ToString();
 			if (!TryParseToolCalls(totalText, out var toolCalls, logger))
 			{
-				if (state.AllowRetry && LooksLikeToolCall(totalText))
+				if (LooksLikeToolCall(totalText))
 				{
-					state.Malformed = true;
+					if (state.AllowRetry)
+					{
+						state.Malformed = true;
+						yield break;
+					}
+
+					// Retry exhausted: never surface raw broken JSON as the reply.
+					logger?.LogWarning("Model produced a malformed tool call after retry; emitting fallback message: {Text}", TruncateToolOutput(totalText));
+					yield return new ChatResponseUpdate(ChatRole.Assistant, MalformedToolCallFallbackMessage);
 					yield break;
 				}
 

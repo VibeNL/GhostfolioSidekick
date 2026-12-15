@@ -111,18 +111,50 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			body.Should().Contain("event: error");
 		}
 
+		[Fact]
+		public async Task SelectModel_DownloadProgress_StreamsProgressEventsBeforeError()
+		{
+			var store = (FakeGgufModelStore)_app.Services.GetRequiredService<IGgufModelStore>();
+			store.DownloadProgressReports = [(25, 100), (60, 100), (90, 100)];
+			store.EnsureDownloadedException = new InvalidOperationException("connection lost mid-download");
+
+			var response = await _client.PostAsync("/v1/models/select", Json("""{"repo":"ggml-org/Qwen3-0.6B-GGUF","file":"Qwen3-0.6B-Q8_0.gguf"}"""), TestContext.Current.CancellationToken);
+			response.EnsureSuccessStatusCode();
+
+			var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+			var startedIndex = body.IndexOf("event: started", StringComparison.Ordinal);
+			var firstProgressIndex = body.IndexOf("\"phase\":\"download\"", StringComparison.Ordinal);
+			var errorIndex = body.IndexOf("event: error", StringComparison.Ordinal);
+
+			startedIndex.Should().BeGreaterThanOrEqualTo(0);
+			firstProgressIndex.Should().BeGreaterThan(startedIndex, "progress frames are queued by the downloader and drained in order");
+			errorIndex.Should().BeGreaterThan(firstProgressIndex, "buffered progress frames must be flushed before the error event");
+			body.Should().Contain("\"percent\":25");
+			body.Should().Contain("\"percent\":90");
+		}
+
 		private sealed class FakeGgufModelStore : IGgufModelStore
 		{
 			public Exception? EnsureDownloadedException { get; set; }
 
+			public List<(long BytesDownloaded, long? TotalBytes)> DownloadProgressReports { get; set; } = [];
+
 			public IReadOnlyList<LocalModel> ListLocalModels() => Array.Empty<LocalModel>();
 
-			public Task<string> EnsureDownloadedAsync(string repoId, string fileName, ILogger logger, IProgress<(long BytesDownloaded, long? TotalBytes)>? progress = null, CancellationToken cancellationToken = default)
+			public async Task<string> EnsureDownloadedAsync(string repoId, string fileName, ILogger logger, IProgress<(long BytesDownloaded, long? TotalBytes)>? progress = null, CancellationToken cancellationToken = default)
 			{
+				foreach (var report in DownloadProgressReports)
+				{
+					progress?.Report(report);
+
+					// Let the request thread drain concurrently, like a real download streaming bytes over time.
+					await Task.Delay(5, cancellationToken);
+				}
+
 				if (EnsureDownloadedException is not null)
 					throw EnsureDownloadedException;
 
-				return Task.FromResult(Path.Combine("models", fileName));
+				return Path.Combine("models", fileName);
 			}
 		}
 	}

@@ -3,6 +3,7 @@ using System.Text.Json;
 using AwesomeAssertions;
 using GhostfolioSidekick.AI.Common;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.ToolCalling;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Microsoft.Extensions.AI;
@@ -65,6 +66,22 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			handler.RequestBodies.Should().HaveCount(2);
 			handler.RequestBodies[1].Should().Contain("Reply again");
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single().Name.Should().Be("my_tool");
+		}
+
+		[Fact]
+		public async Task Streaming_MalformedToolCallTwice_EmitsFallbackMessage()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(Sse(Delta("""{"tool_calls": [""")));
+			handler.Enqueue(Sse(Delta("""{"tool_calls":[{"id":"call_1","function":{"name":"my_tool" """)));
+			var client = CreateClient(handler);
+			var tool = AIFunctionFactory.Create((string p) => Task.FromResult("result"), "my_tool");
+
+			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Tools = [tool] });
+
+			handler.RequestBodies.Should().HaveCount(2);
+			string.Concat(updates.Select(u => u.Text)).Should().Be(ToolEnvelope.MalformedToolCallFallbackMessage);
+			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().BeEmpty();
 		}
 
 		[Fact]
