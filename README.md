@@ -309,7 +309,7 @@ The Sidekick Assistant can run its LLM on a server instead of in the browser —
   - AiServer__BaseUrl=http://llama-server:8080
 ```
 
-Without `AiServer__BaseUrl` set, server inference stays disabled and the assistant relies on WebLLM in the browser only. The model must be one of the catalog options (Qwen3 4B/1.7B/0.6B GGUF); see `PortfolioViewer.ApiService/appsettings.json` for details.
+Without `AiServer__BaseUrl` set, server inference stays disabled and the assistant relies on WebLLM in the browser only. For full compatibility with the assistant's model selector, run one of the catalog models (Qwen3 4B/1.7B/0.6B GGUF); see `PortfolioViewer.ApiService/appsettings.json` for details.
 
 ## Contributing
 
