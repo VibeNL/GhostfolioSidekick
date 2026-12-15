@@ -26,6 +26,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task GetStockMarketData_ShouldIncludeCurrentPriceIfNotPresent()
 		{
+			Assert.True(await TestRetry.RunAsync(GetStockMarketData_ShouldIncludeCurrentPriceIfNotPresent_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task GetStockMarketData_ShouldIncludeCurrentPriceIfNotPresent_Runnable()
+		{
 			// Arrange
 			var symbol = new SymbolProfile("AAPL", "Apple Inc.", [new SymbolIdentifier { Identifier = "AAPL", IdentifierType = IdentifierType.Ticker }], Currency.USD, "YAHOO", AssetClass.Equity, AssetSubClass.Stock, [], []);
 			var fromDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1));
@@ -40,6 +45,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 
 		[Fact]
 		public async Task GetStockMarketData_ShouldNotDuplicateTodayIfAlreadyPresent()
+		{
+			Assert.True(await TestRetry.RunAsync(GetStockMarketData_ShouldNotDuplicateTodayIfAlreadyPresent_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task GetStockMarketData_ShouldNotDuplicateTodayIfAlreadyPresent_Runnable()
 		{
 			// Arrange
 			var symbol = new SymbolProfile("AAPL", "Apple Inc.", [new SymbolIdentifier { Identifier = "AAPL", IdentifierType = IdentifierType.Ticker }], Currency.USD, "YAHOO", AssetClass.Equity, AssetSubClass.Stock, [], []);
@@ -56,6 +66,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 
 		[Fact]
 		public async Task GetCurrencyHistory_ShouldReturnMarketData()
+		{
+			Assert.True(await TestRetry.RunAsync(GetCurrencyHistory_ShouldReturnMarketData_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task GetCurrencyHistory_ShouldReturnMarketData_Runnable()
 		{
 			// Arrange
 			var currencyFrom = Currency.USD;
@@ -95,6 +110,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task GetStockMarketData_ShouldReturnMarketData()
 		{
+			Assert.True(await TestRetry.RunAsync(GetStockMarketData_ShouldReturnMarketData_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task GetStockMarketData_ShouldReturnMarketData_Runnable()
+		{
 			// Arrange
 			var symbol = new SymbolProfile("AAPL", "Apple Inc.", [new SymbolIdentifier { Identifier = "AAPL", IdentifierType = IdentifierType.Ticker }], Currency.USD, "YAHOO", AssetClass.Equity, AssetSubClass.Stock, [], []);
 			var fromDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-30));
@@ -109,6 +129,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 
 		[Fact]
 		public async Task GetStockSplits_ShouldReturnStockSplits()
+		{
+			Assert.True(await TestRetry.RunAsync(GetStockSplits_ShouldReturnStockSplits_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task GetStockSplits_ShouldReturnStockSplits_Runnable()
 		{
 			// Arrange
 			var symbol = new SymbolProfile("AAPL", "Apple Inc.", [new SymbolIdentifier { Identifier = "AAPL", IdentifierType = IdentifierType.Ticker }], Currency.USD, "YAHOO", AssetClass.Equity, AssetSubClass.Stock, [], []);
