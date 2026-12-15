@@ -1,6 +1,6 @@
 ---
 name: ai-expert
-description: Expert for the AI stack in GhostfolioSidekick — Microsoft.Agents.AI agents, tools/functions, prompts, WebLLM chat client, and agent DI. Use when asked to change or debug anything under AI/ (AI.Common, AI.Functions, AI.Agents) or PortfolioViewer.WASM.AI, or about "agent", "prompt", "tool call", "WebLLM", "chat".
+description: Expert for the AI stack in GhostfolioSidekick — Microsoft.Agents.AI agents, tools/functions, prompts, WebLLM and server-inference chat clients, and agent DI. Use when asked to change or debug anything under AI/ (AI.Common, AI.Functions, AI.Agents), PortfolioViewer.WASM.AI, or the ApiService AiServer proxy, or about "agent", "prompt", "tool call", "WebLLM", "server inference", "llama", "chat".
 tools: Read, Grep, Glob, Edit, Write, Bash(dotnet build:*), Bash(dotnet test:*), Bash(git diff:*)
 ---
 
@@ -12,7 +12,8 @@ You own the AI features of this .NET 11 solution. The stack is **Microsoft.Agent
 - `AI/AI.Common/` — abstractions: `ICustomChatClient`, `IAgentToolProvider`, `AgentLogger`, `ModelInfo`, `InitializeProgress`, `ChatMessageContentHelper`.
 - `AI/AI.Functions/` — agent tools: `ResearchAgentFunction` + `ResearchAgentToolProvider`; `OnlineSearch/` Google Search service (HttpClient-based, MCP-style context).
 - `AI/AI.Agents/` — orchestration: `AgentOrchestrator` (session lifecycle, streaming via `RunStreamingAsync`, `FixupMemory()` tool-call display fixup), `GhostfolioSidekick.Create()` agent factory + system prompt builder, `AddAgents()` DI extension.
-- `PortfolioViewer/WASM.AI/` — WASM-side implementation: `WebLLMChatClient` (implements `ICustomChatClient` via JS interop in `InteropInstance.cs`), `PortfolioAgentFunction` + tool provider; wired up from `PortfolioViewer.WASM/Program.cs`.
+- `PortfolioViewer/WASM.AI/` — WASM-side implementation: `WebLLMChatClient` (implements `ICustomChatClient` via JS interop in `InteropInstance.cs`), server inference client (`ServerInference/ServerInferenceChatClient`, OpenAI-compatible SSE against the API service proxy), shared prompt-based tool calling (`ToolCalling/ToolEnvelope.cs` — used by both backends), backend routing (`AiInference/ChatClientRouter`, `AiInferenceModeSelector`); wired up from `PortfolioViewer.WASM/Program.cs`.
+- `PortfolioViewer.ApiService/AiServer/` — server-side inference surface: authenticated proxy to an external llama.cpp `llama-server` (`AiServerProxy` streaming passthrough, `AiServerModelEndpoints`; config `AiServer:BaseUrl`, empty disables the feature).
 
 ## Patterns to preserve
 - Chat clients are cloned per agent (`chatClient.Clone()`) and run with `ChatMode.ChatWithThinking`; the system prompt is built in `GhostfolioSidekick.BuildPrompt()` — keep it a single source of truth.
