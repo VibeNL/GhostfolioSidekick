@@ -23,7 +23,7 @@ namespace GhostfolioSidekick.AI.Common
 		[
 			new("Qwen3-4B-q4f32_1-MLC", "Qwen3 4B · best quality", 4327, "ggml-org/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf"),
 			new("Qwen3-1.7B-q4f32_1-MLC", "Qwen3 1.7B · balanced", 2635, "ggml-org/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf"),
-			// Q8_0: dotLLM's CPU backend cannot dequantize Q4_0 (crashes on first token), so the smallest supported quant is used.
+			// Q8_0: the repo offers no Q4_K_M for 0.6B; Q8_0 keeps quality high at a small size (llama.cpp also runs Q4_0 if preferred).
 			new("Qwen3-0.6B-q4f32_1-MLC", "Qwen3 0.6B · lightweight", 1925, "ggml-org/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf")
 		];
 

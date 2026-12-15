@@ -23,7 +23,7 @@
 			<div style="background-color: #2563eb; color: white; padding: 16px; display: flex; justify-content: space-between; align-items: center;">
 				<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
 					<span style="font-size: 18px; font-weight: bold;">Sidekick Assistant</span>
-					<select id="ai-selection" @onchange="OnSelectionChanged" disabled="@IsBusy" title="Where the AI runs and which model. Server = dotLLM on your server; Local = WebGPU in this browser. Auto picks the lightest model on the server, or the largest that fits locally."
+					<select id="ai-selection" @onchange="OnSelectionChanged" disabled="@IsBusy" title="Where the AI runs and which model. Server = llama-server on your server; Local = WebGPU in this browser. Auto picks the lightest model on the server, or the largest that fits locally."
 							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
 						@foreach (var mode in new[] { AiInferenceMode.Server, AiInferenceMode.Local })
 						{

@@ -3,7 +3,7 @@ using Microsoft.JSInterop;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 {
-	/// <summary>Where chat inference runs: in the browser (WebLLM/WebGPU) or on the server (dotLLM).</summary>
+	/// <summary>Where chat inference runs: in the browser (WebLLM/WebGPU) or on the external server (llama.cpp).</summary>
 	public enum AiInferenceMode
 	{
 		Local,

@@ -108,7 +108,6 @@ Runs API service + sidekick importer in one process.
 ├── Cryptocurrency/                      # Crypto-specific logic
 ├── Utilities/                           # Common utilities
 ├── Tools/                               # Utility tools (ScraperUtilities)
-├── packages/                            # Local NuGet packages (DotLLM nupkgs)
 └── <Area>.UnitTests/                    # xUnit test project per area (top level, e.g. Parsers.UnitTests)
 
 ### Key Architectural Patterns

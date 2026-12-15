@@ -13,7 +13,7 @@ using Moq;
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 {
 	/// <summary>
-	/// Tests for <see cref="ServerInferenceChatClient"/> against a fake HTTP handler emulating the dotLLM OpenAI-compatible endpoint.
+	/// Tests for <see cref="ServerInferenceChatClient"/> against a fake HTTP handler emulating an OpenAI-compatible inference server.
 	/// </summary>
 	public class ServerInferenceChatClientTests
 	{

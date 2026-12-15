@@ -1,4 +1,3 @@
-using DotLLM.Server;
 using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
@@ -93,19 +92,30 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.SuppressAsyncSuffixInActionNames = false;
 			});
 
-			// Server-side LLM inference (dotLLM), always started with the service.
-			// Loaded synchronously at startup so API and sidecar share one process; failures are non-fatal.
-			var aiServerLoggerFactory = LoggerFactory.Create(logging =>
+			// Server-side LLM inference via an external OpenAI-compatible server (llama.cpp's llama-server), proxied under /v1.
+			var aiServerOptions = builder.Configuration.GetSection(AiServerOptions.SectionName).Get<AiServerOptions>() ?? new AiServerOptions();
+			var aiServerEnabled = false;
+			if (!string.IsNullOrWhiteSpace(aiServerOptions.BaseUrl))
 			{
-				logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
-				logging.AddConsole();
-			});
-			var aiServerState = AiServerHost.TryStart(builder.Configuration, aiServerLoggerFactory.CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer"));
+				var baseAddressText = aiServerOptions.BaseUrl.EndsWith('/') ? aiServerOptions.BaseUrl : aiServerOptions.BaseUrl + "/";
+				if (Uri.TryCreate(baseAddressText, UriKind.Absolute, out var serverBaseAddress))
+				{
+					builder.Services.AddHttpClient(AiServerProxy.ClientName, client =>
+					{
+						client.BaseAddress = serverBaseAddress;
 
-			if (aiServerState is not null)
-			{
-				builder.Services.AddDotLLM(aiServerState);
-				builder.Services.AddSingleton<IGgufModelStore, GgufModelStore>();
+						// Streaming completions can run for minutes; the short model-state calls inherit this timeout too and rely on RequestAborted instead.
+						client.Timeout = Timeout.InfiniteTimeSpan;
+					});
+
+					aiServerEnabled = true;
+				}
+				else
+				{
+					LoggerFactory.Create(logging => logging.AddConsole())
+						.CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer")
+						.LogError("AiServer:BaseUrl '{BaseUrl}' is not a valid absolute URL; server-side inference is disabled", aiServerOptions.BaseUrl);
+				}
 			}
 
 			var app = builder.Build();
@@ -134,16 +144,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
 
-			// OpenAI-compatible inference endpoints plus model management when the AI server started.
-			if (aiServerState is not null)
+			// OpenAI-compatible inference endpoints plus model management, proxied to the external server when configured.
+			if (aiServerEnabled)
 			{
-				// Only the routes this client needs; dotLLM's administrative routes (/v1/models/load, /v1/config, ...) stay unmapped.
-				// dotLLM's /health and /ready probes are intentionally unmapped: they would shadow the Aspire health check in development,
-				// and model readiness is already exposed by the authenticated GET /v1/models/state endpoint.
-				DotLLM.Server.Endpoints.ChatCompletionEndpoint.Map(app);
-				DotLLM.Server.Endpoints.ModelEndpoint.Map(app);
+				app.MapAiServerChatProxy();
 
-				// Inference and model management are resource-heavy (multi-GB downloads, shared model swaps): require the app's access token.
+				// Inference is resource-heavy on the upstream server: require the app's access token.
 				var settings = app.Services.GetRequiredService<IApplicationSettings>();
 				app.Use(async (context, next) =>
 				{
@@ -157,6 +163,13 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				});
 
 				app.MapAiServerModelEndpoints();
+			}
+			else
+			{
+				// Server-side inference is not configured: answer /v1 explicitly instead of letting the SPA fallback return HTML with 200.
+				app.Map("/v1/{*path}", () => Results.Json(
+					new { error = "Server-side AI inference is not configured (set AiServer:BaseUrl)." },
+					statusCode: StatusCodes.Status503ServiceUnavailable));
 			}
 
 			app.MapDefaultEndpoints();

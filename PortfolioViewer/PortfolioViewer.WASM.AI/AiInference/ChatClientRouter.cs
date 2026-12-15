@@ -5,7 +5,7 @@ using Microsoft.Extensions.AI;
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference
 {
 	/// <summary>
-	/// Routes chat requests to the inference backend selected by the user (WebLLM in the browser, or dotLLM on the server).
+	/// Routes chat requests to the inference backend selected by the user (WebLLM in the browser, or an external llama.cpp server).
 	/// The selection is resolved per call so it can be switched at runtime; clones share the same backends and selector.
 	/// </summary>
 	public sealed class ChatClientRouter(IAiInferenceModeSelector modeSelector, ICustomChatClient local, ICustomChatClient server) : ICustomChatClient

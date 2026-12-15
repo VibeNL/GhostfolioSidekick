@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference
 {
 	/// <summary>
-	/// Chat client that streams completions from the server-hosted dotLLM endpoint (OpenAI-compatible API).
+	/// Chat client that streams completions from the external OpenAI-compatible inference server proxied by the API service.
 	/// Tool calling uses the same prompt-based envelope as the WebLLM client, so both backends behave identically.
 	/// </summary>
 	public sealed class ServerInferenceChatClient(HttpClient httpClient, ILogger<ServerInferenceChatClient> logger, IAiModelSelector modelSelector) : ICustomChatClient

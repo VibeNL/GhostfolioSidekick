@@ -6,7 +6,7 @@ using Xunit.v3;
 namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 {
 	/// <summary>
-	/// Tests for the bearer-token authorization protecting the dotLLM endpoints.
+	/// Tests for the bearer-token authorization protecting the inference server endpoints (/v1/*).
 	/// </summary>
 	public class AiServerAuthTests
 	{
@@ -25,7 +25,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		[Theory]
 		[InlineData("/v1/models/state")]
 		[InlineData("/v1/chat/completions")]
-		public void Protects_DotLlmPaths_ReturnsTrue(string path) => AiServerAuth.Protects(CreateRequest(path)).Should().BeTrue();
+		public void Protects_InferenceServerPaths_ReturnsTrue(string path) => AiServerAuth.Protects(CreateRequest(path)).Should().BeTrue();
 
 		[Theory]
 		[InlineData("/api/valuations")]

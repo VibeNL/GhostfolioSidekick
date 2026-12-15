@@ -19,8 +19,6 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- Server-side LLM inference (OpenAI-compatible /v1/chat/completions), always started with the service -->
-		<PackageReference Include="DotLLM.Server" />
 		<PackageReference Include="Grpc.Net.Client" />
 		<PackageReference Include="Grpc.Tools" />
 		<PackageReference Include="HtmlAgilityPack" />
@@ -30,23 +28,9 @@
 		<PackageReference Include="Grpc.AspNetCore.Web" />
 	</ItemGroup>
 
-	<!-- The AiServer folder hosts the dotLLM inference server. Its startup path runs in-process during the UI tests but cannot be covered by unit tests, so it is excluded from coverage like the WASM client. -->
-	<ItemGroup>
-		<SonarQubeSetting Include="sonar.coverage.exclusions">
-			<Value>**/AiServer/**</Value>
-		</SonarQubeSetting>
-	</ItemGroup>
-
 	<ItemGroup>
 		<Protobuf Include="Protos\sync.proto" GrpcServices="Server" />
 	</ItemGroup>
-
-	<Target Name="ExcludeDotLlmServerStaticWebAssets" BeforeTargets="GenerateStaticWebAssetsManifest">
-		<!-- Exclude DotLLM.Server's bundled chat UI static assets: the UI is served from embedded resources and we map endpoints with serveUi:false, so they would only conflict with our own wwwroot/index.html -->
-		<ItemGroup>
-			<StaticWebAsset Remove="@(StaticWebAsset)" Condition="$([System.String]::Equals('%(SourceId)', 'DotLLM.Server'))" />
-		</ItemGroup>
-	</Target>
 
 	<Target Name="ExcludeWasmClientStaticWebAssets" BeforeTargets="GenerateStaticWebAssetsManifest">
 		<!-- The WASM client is staged into this project's wwwroot by StageWasmClientForApiService; the assets flowing through the ProjectReference would conflict with those copies. -->
