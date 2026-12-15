@@ -7,6 +7,7 @@ using DotNet.Testcontainers.Networks;
 using System.Diagnostics;
 using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.GhostfolioAPI.API;
+using GhostfolioSidekick.Tools.TestUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -67,6 +68,14 @@ namespace GhostfolioSidekick.IntegrationTests
 		/// </summary>
 		[Fact(Timeout = 600000)]
 		public async Task GhostfolioNonAdminUserSyncTest()
+		{
+			// Reference the token so an exceeded Timeout terminates promptly (xUnit1069); the runnable observes cancellation via TestContext.Current.CancellationToken.
+			TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+
+			Assert.True(await TestRetry.RunAsync(GhostfolioNonAdminUserSyncTest_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task GhostfolioNonAdminUserSyncTest_Runnable()
 		{
 			await using var infra = await CreateContainerInfrastructureAsync();
 

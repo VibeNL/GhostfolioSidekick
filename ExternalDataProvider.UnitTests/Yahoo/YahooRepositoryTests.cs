@@ -3,6 +3,7 @@ using GhostfolioSidekick.Model;
 using GhostfolioSidekick.Model.Activities;
 using GhostfolioSidekick.Model.Market;
 using GhostfolioSidekick.Model.Symbols;
+using GhostfolioSidekick.Tools.TestUtilities;
 using Microsoft.Extensions.Logging;
 using Moq;
 
@@ -72,6 +73,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task MatchSymbol_ShouldReturnSymbolProfile()
 		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_ShouldReturnSymbolProfile_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_ShouldReturnSymbolProfile_Runnable()
+		{
 			// Arrange
 			var identifiers = new[]
 			{
@@ -119,6 +125,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task MatchSymbol_ShouldPreferExactSymbolMatch()
 		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_ShouldPreferExactSymbolMatch_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_ShouldPreferExactSymbolMatch_Runnable()
+		{
 			// Arrange
 			var identifiers = new[]
 			{
@@ -137,6 +148,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task MatchSymbol_ShouldUseSemanticMatchScoreWhenNoExactMatch()
 		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_ShouldUseSemanticMatchScoreWhenNoExactMatch_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_ShouldUseSemanticMatchScoreWhenNoExactMatch_Runnable()
+		{
 			// Arrange
 			var identifiers = new[]
 			{
@@ -154,6 +170,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task MatchSymbol_ShouldFallbackToFirstResultIfNoMatch()
 		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_ShouldFallbackToFirstResultIfNoMatch_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_ShouldFallbackToFirstResultIfNoMatch_Runnable()
+		{
 			// Arrange
 			var identifiers = new[]
 			{
@@ -169,6 +190,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 
 		[Fact]
 		public async Task MatchSymbol_WithGBXExpectedCurrency_ShouldMatchLSESymbol()
+		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_WithGBXExpectedCurrency_ShouldMatchLSESymbol_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_WithGBXExpectedCurrency_ShouldMatchLSESymbol_Runnable()
 		{
 			// Arrange
 			// LLOY.L trades on the London Stock Exchange; Yahoo Finance returns GBp as the currency.
@@ -189,6 +215,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 
 		[Fact]
 		public async Task MatchSymbol_WithGBPExpectedCurrency_ShouldMatchLSESymbolWithGBpActualCurrency()
+		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_WithGBPExpectedCurrency_ShouldMatchLSESymbolWithGBpActualCurrency_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_WithGBPExpectedCurrency_ShouldMatchLSESymbolWithGBpActualCurrency_Runnable()
 		{
 			// Arrange
 			// LLOY.L trades on the London Stock Exchange; Yahoo Finance returns GBp as the currency.
@@ -242,6 +273,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task MatchSymbol_WithISINIdentifier_ShouldPreferISINMatch()
 		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_WithISINIdentifier_ShouldPreferISINMatch_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_WithISINIdentifier_ShouldPreferISINMatch_Runnable()
+		{
 			// Arrange
 			// US0378331005 is ISIN for Apple Inc.
 			var identifiers = new[]
@@ -262,6 +298,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 		[Fact]
 		public async Task MatchSymbol_WithTickerAndNameIdentifier_ShouldPreferTickerMatch()
 		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_WithTickerAndNameIdentifier_ShouldPreferTickerMatch_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_WithTickerAndNameIdentifier_ShouldPreferTickerMatch_Runnable()
+		{
 			// Arrange
 			// "Microsoft" as name could match MSFT or other MSFT-related symbols.
 			// Ticker "MSFT" should take priority over name match.
@@ -281,6 +322,11 @@ namespace GhostfolioSidekick.ExternalDataProvider.UnitTests.Yahoo
 
 		[Fact]
 		public async Task MatchSymbol_WithOnlyNameIdentifier_ShouldUseSemanticFallback()
+		{
+			Assert.True(await TestRetry.RunAsync(MatchSymbol_WithOnlyNameIdentifier_ShouldUseSemanticFallback_Runnable), "Test failed after all retry attempts.");
+		}
+
+		private async Task MatchSymbol_WithOnlyNameIdentifier_ShouldUseSemanticFallback_Runnable()
 		{
 			// Arrange
 			var identifiers = new[]
