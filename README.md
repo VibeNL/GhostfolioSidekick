@@ -295,7 +295,10 @@ See [RELEASE_NOTES.md](./RELEASE_NOTES.md) — highlights: PortfolioViewer is no
 
 ### Server-side AI inference (optional)
 
-The Sidekick Assistant can run its LLM on a server instead of in the browser — useful for clients without WebGPU support (mobile browsers, weaker hardware). Inference is delegated to an external [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` container; this image proxies it under `/v1` behind your access token.
+**Status**: Alpha
+
+The Sidekick Assistant can use a LLM on a server. 
+Inference is delegated to an external [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` container; this image proxies it under `/v1` behind your access token.
 
 ```yaml
 # add to your docker-compose.yml:
@@ -309,9 +312,7 @@ The Sidekick Assistant can run its LLM on a server instead of in the browser —
   - AiServer__BaseUrl=http://llama-server:8080
 ```
 
-Without `AiServer__BaseUrl` set, server inference stays disabled and the assistant relies on WebLLM in the browser only. For full compatibility with the assistant's model selector, run one of the catalog models (Qwen3 4B/1.7B/0.6B GGUF); see `PortfolioViewer.ApiService/appsettings.json` for details.
-
-**Status**: server-side inference is new and still in alpha — the Local/Server switch in the assistant UI works, but its design may change. Planned improvements include downloading and managing models directly from the UI (today, models are provisioned via `llama-server` flags) and support for more model families beyond Qwen3.
+Without `AiServer__BaseUrl` set, server inference stays disabled.
 
 ## Contributing
 
