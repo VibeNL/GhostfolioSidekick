@@ -23,15 +23,13 @@
 			<div style="background-color: #2563eb; color: white; padding: 16px; display: flex; justify-content: space-between; align-items: center;">
 				<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
 					<span style="font-size: 18px; font-weight: bold;">Sidekick Assistant</span>
-					<select id="ai-selection" @onchange="OnSelectionChanged" disabled="@IsBusy" title="Where the AI runs and which model. Server = llama-server on your server; Local = WebGPU in this browser. Auto picks the lightest model on the server, or the largest that fits locally."
+					<select id="ai-selection" @onchange="OnSelectionChanged" disabled="@IsBusy" title="Where the AI runs. Server = llama-server on your server (the operator picks its model); Local = WebGPU in this browser, where Auto picks the largest model that fits."
 							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
-						@foreach (var mode in new[] { AiInferenceMode.Server, AiInferenceMode.Local })
+						<option value="@SelectionValue(AiInferenceMode.Server, AiModelCatalog.Auto)" selected="@(InferenceMode == AiInferenceMode.Server && SelectedModel == AiModelCatalog.Auto)" style="color: black;">@AiInferenceMode.Server · Auto</option>
+						<option value="@SelectionValue(AiInferenceMode.Local, AiModelCatalog.Auto)" selected="@(InferenceMode == AiInferenceMode.Local && SelectedModel == AiModelCatalog.Auto)" style="color: black;">@AiInferenceMode.Local · Auto</option>
+						@foreach (var option in ModelOptions)
 						{
-							<option value="@SelectionValue(mode, AiModelCatalog.Auto)" selected="@(InferenceMode == mode && SelectedModel == AiModelCatalog.Auto)" style="color: black;">@mode · Auto</option>
-							foreach (var option in ModelOptions)
-							{
-								<option value="@SelectionValue(mode, option.Id)" selected="@(InferenceMode == mode && SelectedModel == option.Id)" style="color: black;">@mode · @option.Label</option>
-							}
+							<option value="@SelectionValue(AiInferenceMode.Local, option.Id)" selected="@(InferenceMode == AiInferenceMode.Local && SelectedModel == option.Id)" style="color: black;">@AiInferenceMode.Local · @option.Label</option>
 						}
 					</select>
 					@if (!string.IsNullOrWhiteSpace(EffectiveModelLabel))

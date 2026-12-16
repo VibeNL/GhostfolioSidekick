@@ -82,6 +82,22 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 				modelSelectionLoaded = true;
 				selectedModel = await modelSelector.LoadSelectionAsync();
 				await inferenceModeSelector.LoadSelectionAsync();
+
+				// Server mode no longer offers per-model options (the operator picks the model when starting llama-server):
+				// normalize a stale persisted server-model selection to Auto so the dropdown display matches the state.
+				if (inferenceModeSelector.Selected == AiInferenceMode.Server && selectedModel != AiModelCatalog.Auto)
+				{
+					selectedModel = AiModelCatalog.Auto;
+					try
+					{
+						await modelSelector.SelectAsync(AiModelCatalog.Auto);
+					}
+					catch (Exception ex)
+					{
+						Console.WriteLine($"Failed to persist normalized AI selection: {ex.Message}");
+					}
+				}
+
 				StateHasChanged();
 			}
 		}
