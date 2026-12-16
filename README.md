@@ -311,6 +311,8 @@ The Sidekick Assistant can run its LLM on a server instead of in the browser —
 
 Without `AiServer__BaseUrl` set, server inference stays disabled and the assistant relies on WebLLM in the browser only. For full compatibility with the assistant's model selector, run one of the catalog models (Qwen3 4B/1.7B/0.6B GGUF); see `PortfolioViewer.ApiService/appsettings.json` for details.
 
+**Status**: server-side inference is new and still in alpha — the Local/Server switch in the assistant UI works, but its design may change. Planned improvements include downloading and managing models directly from the UI (today, models are provisioned via `llama-server` flags) and support for more model families beyond Qwen3.
+
 ## Contributing
 
 * Feel free to submit any issue or PR's you think necessary
