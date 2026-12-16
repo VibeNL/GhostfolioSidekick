@@ -34,6 +34,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Add service defaults & Aspire client integrations.
 			builder.AddServiceDefaults();
 
+			// Service defaults no longer attach the standard resilience handler globally: register it for the generic proxy client (ProxyController), which benefits from transient-fault retries. The AI inference proxy below deliberately runs without it — streaming completions run for minutes with an infinite timeout, and Polly retries there would only delay failure detection when the server is down.
+			// string.Empty targets the unnamed default client that ProxyController resolves via CreateClient().
+			builder.Services.AddHttpClient(string.Empty).AddStandardResilienceHandler();
+
 			// Add services to the container.
 			builder.Services.AddProblemDetails();
 
@@ -104,7 +108,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 					{
 						client.BaseAddress = serverBaseAddress;
 
-						// Streaming completions can run for minutes; the short model-state calls inherit this timeout too and rely on RequestAborted instead.
+						// Streaming completions can run for minutes, so this client has no timeout; the short model-state probes bound themselves separately (see AiServerProxy.TryGetLoadedModelAsync).
 						client.Timeout = Timeout.InfiniteTimeSpan;
 					});
 

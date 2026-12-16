@@ -55,30 +55,44 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 			});
 		}
 
+		/// <summary>Upper bound for model-state probes: the proxy client has no timeout (streaming completions run for minutes), so short calls need their own cap.</summary>
+		private static readonly TimeSpan ModelStateProbeTimeout = TimeSpan.FromSeconds(10);
+
 		/// <summary>
 		/// Reads the model currently loaded on the external server from its OpenAI-compatible /v1/models endpoint.
-		/// Returns null when the server reports no model; throws HttpRequestException when the server is unreachable or errors.
+		/// Returns null when the server reports no model; throws HttpRequestException when the server is unreachable, errors, or does not respond within <see cref="ModelStateProbeTimeout"/>.
 		/// </summary>
 		internal static async Task<string?> TryGetLoadedModelAsync(HttpClient client, CancellationToken cancellationToken)
 		{
-			var response = await client.GetAsync(ModelsPath, cancellationToken);
-			response.EnsureSuccessStatusCode();
+			using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+			probeCts.CancelAfter(ModelStateProbeTimeout);
 
-			using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-			using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-			if (document.RootElement.TryGetProperty("data", out var data) &&
-				data.ValueKind == JsonValueKind.Array &&
-				data.GetArrayLength() > 0 &&
-				data[0].TryGetProperty("id", out var id) &&
-				id.ValueKind == JsonValueKind.String)
+			try
 			{
-				var modelId = id.GetString();
+				var response = await client.GetAsync(ModelsPath, probeCts.Token);
+				response.EnsureSuccessStatusCode();
 
-				// The server may report a path or an alias; the catalog matches on GGUF file names.
-				return string.IsNullOrWhiteSpace(modelId) ? null : Path.GetFileName(modelId.Replace('\\', '/'));
+				using var stream = await response.Content.ReadAsStreamAsync(probeCts.Token);
+				using var document = await JsonDocument.ParseAsync(stream, cancellationToken: probeCts.Token);
+				if (document.RootElement.TryGetProperty("data", out var data) &&
+					data.ValueKind == JsonValueKind.Array &&
+					data.GetArrayLength() > 0 &&
+					data[0].TryGetProperty("id", out var id) &&
+					id.ValueKind == JsonValueKind.String)
+				{
+					var modelId = id.GetString();
+
+					// The server may report a path or an alias; the catalog matches on GGUF file names.
+					return string.IsNullOrWhiteSpace(modelId) ? null : Path.GetFileName(modelId.Replace('\\', '/'));
+				}
+
+				return null;
 			}
-
-			return null;
+			catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+			{
+				// The probe timed out against a server that accepted the connection but never responded: report it as unreachable so callers surface "not ready" instead of hanging.
+				throw new HttpRequestException($"The inference server did not respond within {ModelStateProbeTimeout.TotalSeconds:0} seconds.", exception);
+			}
 		}
 
 		/// <summary>

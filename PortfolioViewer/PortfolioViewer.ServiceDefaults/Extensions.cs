@@ -10,7 +10,7 @@ using OpenTelemetry.Trace;
 
 namespace GhostfolioSidekick.PortfolioViewer.ServiceDefaults;
 
-// Adds common .NET Aspire services: service discovery, resilience, health checks, and OpenTelemetry.
+// Adds common .NET Aspire services: service discovery, health checks, and OpenTelemetry.
 // This project should be referenced by each service project in your solution.
 // To learn more about using this project, see https://aka.ms/dotnet/aspire/service-defaults
 public static class Extensions
@@ -25,11 +25,12 @@ public static class Extensions
 
 		builder.Services.ConfigureHttpClientDefaults(http =>
 		{
-			// Turn on resilience by default
-			http.AddStandardResilienceHandler();
-
-			// Turn on service discovery by default
+			// Turn on service discovery by default.
 			http.AddServiceDiscovery();
+
+			// No global standard resilience handler: clients opt in per-client where transient-fault retries make sense
+			// (e.g., the generic proxy client). The AI inference streaming proxy deliberately runs without it — completions
+			// stream for minutes with an infinite timeout, and Polly retries there would only delay failure detection.
 		});
 
 		return builder;

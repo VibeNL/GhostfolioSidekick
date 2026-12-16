@@ -29,6 +29,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<Protobuf Include="Protos\sync.proto" GrpcServices="Server" />
 	</ItemGroup>
 

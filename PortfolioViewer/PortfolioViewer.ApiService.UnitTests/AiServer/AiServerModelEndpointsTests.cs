@@ -103,6 +103,17 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
 		}
 
+		[Fact]
+		public async Task ModelsState_ProbeTimesOut_Returns503()
+		{
+			// Emulates a server that accepts the connection but never responds: the probe's own timeout must convert this into a clean "not ready" instead of hanging or erroring.
+			_upstream.EnqueueCancellation();
+
+			var response = await _client.GetAsync("/v1/models/state", TestContext.Current.CancellationToken);
+
+			response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+		}
+
 		// ── POST /v1/models/select ──────────────────────────────────────────────
 
 		[Fact]
@@ -230,6 +241,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 		private sealed class FakeUpstreamHandler : HttpMessageHandler
 		{
 			private readonly Queue<(string Body, string ContentType, int Status)> _responses = [];
+			private bool _cancelNextRequest;
 
 			public List<UpstreamRequest> Requests { get; } = [];
 
@@ -237,12 +249,21 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 
 			public void EnqueueRaw(string body, string contentType, int status = 200) => Enqueue(body, contentType, status);
 
+			/// <summary>Fails the next request with an OperationCanceledException, emulating a probe timeout without waiting for the real one.</summary>
+			public void EnqueueCancellation() => _cancelNextRequest = true;
+
 			private void Enqueue(string body, string contentType, int status = 200) => _responses.Enqueue((body, contentType, status));
 
 			protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 			{
 				var recordedBody = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
 				Requests.Add(new UpstreamRequest(request.Method, request.RequestUri?.ToString() ?? "", recordedBody));
+
+				if (_cancelNextRequest)
+				{
+					_cancelNextRequest = false;
+					throw new TaskCanceledException("upstream did not respond in time");
+				}
 
 				if (_responses.Count == 0)
 					throw new HttpRequestException("no upstream response queued");
