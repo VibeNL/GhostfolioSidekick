@@ -309,10 +309,10 @@ Inference is delegated to an external [llama.cpp](https://github.com/ggml-org/ll
       - "8080:8080"
 
 # and point the sidekick at it (add to ghostfoliosidekick.environment):
-  - AiServer__BaseUrl=http://llama-server:8080
+  - AISERVER__BASEURL=http://llama-server:8080
 ```
 
-Without `AiServer__BaseUrl` set, server inference stays disabled.
+Without `AISERVER__BASEURL` set, server inference stays disabled.
 
 ## Contributing
 
