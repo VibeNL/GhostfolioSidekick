@@ -1,4 +1,4 @@
-@./skills/uitest/SkILL.md
+@./skills/uitest/SKILL.md
 
 ## Mandatory post-change review
 

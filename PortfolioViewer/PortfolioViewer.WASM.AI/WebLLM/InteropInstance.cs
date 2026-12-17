@@ -16,6 +16,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			_progress = progress ?? throw new ArgumentNullException(nameof(progress));
 		}
 
+		/// <summary>Drops the current reporter so it (and its owner, e.g. a UI component) can be garbage collected.</summary>
+		public void ClearProgressReporter() => _progress = null;
+
 		[JSInvokable]
 		public void ReportProgress(InitProgressReport progress)
 		{

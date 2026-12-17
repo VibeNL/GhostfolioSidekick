@@ -86,11 +86,19 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
             return new YearComparisonRow("Total", Sum(r => r.Start), Sum(r => r.End));
         }
 
-        protected static string ChangeClass(decimal change) =>
-            change > 0 ? "text-success" : change < 0 ? "text-danger" : "text-muted";
+        protected static string ChangeClass(decimal change)
+        {
+            if (change > 0) return "text-success";
+            if (change < 0) return "text-danger";
+            return "text-muted";
+        }
 
-        protected static string ChangeIcon(decimal change) =>
-            change > 0 ? "bi-arrow-up-circle-fill" : change < 0 ? "bi-arrow-down-circle-fill" : "bi-dash-circle";
+        protected static string ChangeIcon(decimal change)
+        {
+            if (change > 0) return "bi-arrow-up-circle-fill";
+            if (change < 0) return "bi-arrow-down-circle-fill";
+            return "bi-dash-circle";
+        }
 
         protected override async Task OnInitializedAsync()
         {

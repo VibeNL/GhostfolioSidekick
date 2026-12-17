@@ -12,7 +12,7 @@
 }
 
 .nav-link {
-    color: rgba(255, 255, 255, 0.9) !important;
+    color: rgba(255, 255, 255, 0.95) !important;
     padding: 0.5rem 1rem;
     border-radius: 0.375rem;
     transition: all 0.15s ease-in-out;
@@ -115,9 +115,9 @@
 .navbar-filters .btn-group .btn {
     font-size: 0.7rem;
     padding: 0.125rem 0.375rem;
-    background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.3);
-    color: rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.4);
+    color: rgba(255, 255, 255, 0.95);
 }
 
 .navbar-filters .btn-group .btn-primary {

@@ -1,11 +1,13 @@
 using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
+using GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using GhostfolioSidekick.PortfolioViewer.ServiceDefaults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
 using Scalar.AspNetCore;
 using System.Diagnostics.CodeAnalysis;
 
@@ -32,6 +34,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Add service defaults & Aspire client integrations.
 			builder.AddServiceDefaults();
 
+			// Service defaults no longer attach the standard resilience handler globally: register it for the generic proxy client (ProxyController), which benefits from transient-fault retries. The AI inference proxy below deliberately runs without it — streaming completions run for minutes with an infinite timeout, and Polly retries there would only delay failure detection when the server is down.
+			// string.Empty targets the unnamed default client that ProxyController resolves via CreateClient().
+			builder.Services.AddHttpClient(string.Empty).AddStandardResilienceHandler();
+
 			// Add services to the container.
 			builder.Services.AddProblemDetails();
 
@@ -49,8 +55,15 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			{
 				options.AddDefaultPolicy(policy =>
 				{
-					policy.AllowAnyOrigin()
-						   .AllowAnyMethod()
+						// Closed by default: same-origin deployments (ContainerHost, Aspire dev) need no CORS at all.
+						// Set Cors:AllowedOrigins only for split-domain deployments that serve the UI from a different origin than the API.
+					var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+					if (allowedOrigins.Length > 0)
+					{
+						policy.WithOrigins(allowedOrigins);
+					}
+
+					policy.AllowAnyMethod()
 						   .AllowAnyHeader()
 						   .WithExposedHeaders("Grpc-Status", "Grpc-Message", "Grpc-Encoding", "Grpc-Accept-Encoding");
 				});
@@ -83,6 +96,32 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.SuppressAsyncSuffixInActionNames = false;
 			});
 
+			// Server-side LLM inference via an external OpenAI-compatible server (llama.cpp's llama-server), proxied under /v1.
+			var aiServerOptions = builder.Configuration.GetSection(AiServerOptions.SectionName).Get<AiServerOptions>() ?? new AiServerOptions();
+			var aiServerEnabled = false;
+			if (!string.IsNullOrWhiteSpace(aiServerOptions.BaseUrl))
+			{
+				var baseAddressText = aiServerOptions.BaseUrl.EndsWith('/') ? aiServerOptions.BaseUrl : aiServerOptions.BaseUrl + "/";
+				if (Uri.TryCreate(baseAddressText, UriKind.Absolute, out var serverBaseAddress))
+				{
+					builder.Services.AddHttpClient(AiServerProxy.ClientName, client =>
+					{
+						client.BaseAddress = serverBaseAddress;
+
+						// Streaming completions can run for minutes, so this client has no timeout; the short model-state probes bound themselves separately (see AiServerProxy.TryGetLoadedModelAsync).
+						client.Timeout = Timeout.InfiniteTimeSpan;
+					});
+
+					aiServerEnabled = true;
+				}
+				else
+				{
+					LoggerFactory.Create(logging => logging.AddConsole())
+						.CreateLogger("GhostfolioSidekick.PortfolioViewer.ApiService.AiServer")
+						.LogError("AiServer:BaseUrl '{BaseUrl}' is not a valid absolute URL; server-side inference is disabled", aiServerOptions.BaseUrl);
+				}
+			}
+
 			var app = builder.Build();
 
 			app.UseCors();
@@ -92,7 +131,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 
 			// Use HTTPS redirection if needed
 			app.UseRouting();
-			
 			// Enable gRPC-Web for browser compatibility
 			app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
 
@@ -105,11 +143,48 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				}
 				);
 			}
-						
 			// Map gRPC services
 			app.MapGrpcService<SyncGrpcService>().EnableGrpcWeb();
 			// Map API controllers BEFORE fallback routes
 			app.MapControllers();
+
+			// OpenAI-compatible inference endpoints plus model management, proxied to the external server when configured.
+			if (aiServerEnabled)
+			{
+				app.MapAiServerChatProxy();
+
+				// Inference is resource-heavy on the upstream server: require the app's access token.
+				var settings = app.Services.GetRequiredService<IApplicationSettings>();
+				app.Use(async (context, next) =>
+				{
+					if (AiServerAuth.Protects(context.Request) && !AiServerAuth.IsAuthorized(context.Request, settings.GhostfolioAccessToken))
+					{
+						context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+						return;
+					}
+
+					await next();
+				});
+
+				app.MapAiServerModelEndpoints();
+			}
+			else
+			{
+				// Server-side inference is not configured: answer /v1 explicitly instead of letting the SPA fallback return HTML with 200.
+				app.Use(async (context, next) =>
+				{
+					// Reuse the auth guard's predicate so the protected surface stays defined in one place; case-insensitive like route matching.
+					if (!AiServerAuth.Protects(context.Request))
+					{
+						await next();
+						return;
+					}
+
+					context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+					await context.Response.WriteAsJsonAsync(new { error = "Server-side AI inference is not configured (set AiServer:BaseUrl)." });
+				});
+			}
+
 			app.MapDefaultEndpoints();
 
 			// Static files and fallback should come last

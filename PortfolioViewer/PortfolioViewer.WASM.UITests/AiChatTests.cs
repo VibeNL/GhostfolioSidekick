@@ -109,6 +109,13 @@ public class AiChatTests(CustomWebApplicationFactory fixture, BrowserFixture bro
 		await Page!.FillAsync("#chat-input", question);
 		await Page.ClickAsync("#send-button");
 
+		// The first sent message triggers the model download/load; while it runs the input area is replaced by the loading panel.
+		await Page.WaitForSelectorAsync("#chat-input", new PageWaitForSelectorOptions
+		{
+			State = WaitForSelectorState.Visible,
+			Timeout = (float)ModelLoadTimeout.TotalMilliseconds
+		});
+
 		// The input and button are disabled while the bot is busy: wait until it is done.
 		await Page.WaitForFunctionAsync(
 			"() => { const b = document.querySelector('#send-button'); return b && !b.disabled; }",

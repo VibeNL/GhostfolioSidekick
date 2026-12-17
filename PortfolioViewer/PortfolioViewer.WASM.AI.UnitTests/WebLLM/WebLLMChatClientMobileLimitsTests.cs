@@ -1,4 +1,4 @@
-using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.ToolCalling;
 using Microsoft.Extensions.AI;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
@@ -8,18 +8,18 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 		[Fact]
 		public void TruncateToolOutput_ShortOutput_IsUnchanged()
 		{
-			var output = new string('a', WebLLMChatClient.MaxToolOutputChars);
+			var output = new string('a', ToolEnvelope.MaxToolOutputChars);
 
-			Assert.Equal(output, WebLLMChatClient.TruncateToolOutput(output));
+			Assert.Equal(output, ToolEnvelope.TruncateToolOutput(output));
 		}
 
 		[Fact]
 		public void TruncateToolOutput_LongOutput_IsCut()
 		{
-			var result = WebLLMChatClient.TruncateToolOutput(new string('a', WebLLMChatClient.MaxToolOutputChars + 1));
+			var result = ToolEnvelope.TruncateToolOutput(new string('a', ToolEnvelope.MaxToolOutputChars + 1));
 
 			Assert.EndsWith("[output truncated]", result);
-			Assert.True(result.Length < WebLLMChatClient.MaxToolOutputChars + 50);
+			Assert.True(result.Length < ToolEnvelope.MaxToolOutputChars + 50);
 		}
 
 		[Fact]
@@ -32,11 +32,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 				list.Add(new ChatMessage(ChatRole.Assistant, $"a{i}"));
 			}
 
-			var result = WebLLMChatClient.TrimHistory(list);
+			var result = ToolEnvelope.TrimHistory(list);
 
 			Assert.Equal(ChatRole.System, result[0].Role);
 			Assert.Equal(ChatRole.User, result[1].Role);
-			Assert.True(result.Count <= WebLLMChatClient.MaxHistoryMessages + 1);
+			Assert.True(result.Count <= ToolEnvelope.MaxHistoryMessages + 1);
 			Assert.Equal("a19", result[^1].Text);
 		}
 
@@ -50,7 +50,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 				new(ChatRole.Tool, [new FunctionResultContent("1", "data")]),
 			};
 
-			var result = WebLLMChatClient.FlattenToolMessages(list);
+			var result = ToolEnvelope.FlattenToolMessages(list);
 
 			Assert.Equal(2, result.Count);
 			Assert.Equal(ChatRole.User, result[1].Role);
@@ -62,7 +62,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 		{
 			var list = new List<ChatMessage> { new(ChatRole.User, "q"), new(ChatRole.Assistant, "a") };
 
-			Assert.Same(list, WebLLMChatClient.TrimHistory(list));
+			Assert.Same(list, ToolEnvelope.TrimHistory(list));
 		}
 
 		[Fact]
@@ -75,7 +75,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 				list.Add(new ChatMessage(ChatRole.Assistant, $"a{i}"));
 				list.Add(new ChatMessage(ChatRole.User, $"q{i + 1}"));
 			}
-			var result = WebLLMChatClient.TrimHistory(list);
+			var result = ToolEnvelope.TrimHistory(list);
 
 			Assert.Equal(ChatRole.System, result[0].Role);
 			Assert.Equal("q1", result[1].Text);

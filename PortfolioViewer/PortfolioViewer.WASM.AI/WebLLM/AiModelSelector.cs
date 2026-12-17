@@ -41,6 +41,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			return SelectedId;
 		}
 
+		[method: System.Diagnostics.CodeAnalysis.SuppressMessage("Blazor", "BL0016:JS interop call not guarded with a try/catch block", Justification = "Callers handle the failure (the selection is already in memory; persistence is best-effort).")]
 		public async Task SelectAsync(string id)
 		{
 			if (!AiModelCatalog.IsKnown(id))
@@ -49,14 +50,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM
 			}
 
 			selectedId = id;
-			try
-			{
-				await jsRuntime.InvokeVoidAsync("localStorage.setItem", StorageKey, id);
-			}
-			catch (Exception)
-			{
-				throw;
-			}
+			await jsRuntime.InvokeVoidAsync("localStorage.setItem", StorageKey, id);
 		}
 
 		public async Task<string[]> GetPreferenceLadderAsync()

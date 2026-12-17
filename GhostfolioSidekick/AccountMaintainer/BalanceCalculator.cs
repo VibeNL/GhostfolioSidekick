@@ -31,7 +31,7 @@ namespace GhostfolioSidekick.AccountMaintainer
 				// Remove the costs of the activity if it has any
 				if (activity is IActivityWithCosts activityWithCosts)
 				{
-					Money costs = Money.Sum(activityWithCosts.Costs);
+					Money costs = Money.Sum(activityWithCosts.GetCosts());
 					moneyTrail.Add(new Tuple<DateTime, Money>(activity.Date, costs.Times(-1)));
 				}
 

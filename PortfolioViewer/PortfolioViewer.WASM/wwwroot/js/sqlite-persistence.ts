@@ -114,7 +114,7 @@ export async function setupDatabase(filename: string): Promise<void> {
         // Handle any errors opening IndexedDB
         dbRequest.onerror = (): void => {
             console.error('Error opening database:', dbRequest.error);
-            reject(dbRequest.error);
+            reject(new Error(`Failed to open database: ${dbRequest.error?.message || 'Unknown error'}`));
         };
 
         // This fires after IndexedDB is successfully opened
@@ -182,7 +182,7 @@ export async function setupDatabase(filename: string): Promise<void> {
             // Handle errors reading from IndexedDB
             getRequest.onerror = (): void => {
                 console.error('Error reading from database:', getRequest.error);
-                reject(getRequest.error);
+                reject(new Error(`Failed to read from database: ${getRequest.error?.message || 'Unknown error'}`));
             };
         };
     });
@@ -198,7 +198,7 @@ export async function clearDatabaseFromIndexedDb(): Promise<void> {
         // Handle any errors opening IndexedDB
         dbRequest.onerror = (): void => {
             console.error('Error opening database for clearing:', dbRequest.error);
-            reject(dbRequest.error);
+            reject(new Error(`Failed to open database for clearing: ${dbRequest.error?.message || 'Unknown error'}`));
         };
 
         // This fires after IndexedDB is successfully opened
@@ -227,7 +227,7 @@ export async function clearDatabaseFromIndexedDb(): Promise<void> {
 
                 deleteRequest.onerror = (): void => {
                     console.error('Error clearing database from IndexedDB:', deleteRequest.error);
-                    reject(deleteRequest.error);
+                    reject(new Error(`Failed to clear database: ${deleteRequest.error?.message || 'Unknown error'}`));
                 };
             } catch (error) {
                 console.error('Error during clear operation:', error);
@@ -253,7 +253,7 @@ export async function syncDatabaseToIndexedDb(filename: string): Promise<void> {
         // Handle any errors opening IndexedDB
         dbRequest.onerror = (): void => {
             console.error('Error opening database for sync:', dbRequest.error);
-            reject(dbRequest.error);
+            reject(new Error(`Failed to open database for sync: ${dbRequest.error?.message || 'Unknown error'}`));
         };
 
         // This fires after IndexedDB is successfully opened
@@ -297,7 +297,7 @@ export async function syncDatabaseToIndexedDb(filename: string): Promise<void> {
 
                     putRequest.onerror = (): void => {
                         console.error('Error syncing to IndexedDB:', putRequest.error);
-                        reject(putRequest.error);
+                        reject(new Error(`Failed to sync to IndexedDB: ${putRequest.error?.message || 'Unknown error'}`));
                     };
                 } else {
                     console.log('Database file does not exist, nothing to sync');

@@ -63,7 +63,7 @@ public class DbBackedCacheService(IDbContextFactory<DatabaseContext> dbContextFa
 			using (GZipStream gzip = new(ms, CompressionLevel.Optimal, leaveOpen: true))
 			using (StreamWriter writer = new(gzip, Encoding.UTF8))
 			{
-				await writer.WriteAsync(dataJson);
+				await writer.WriteAsync(dataJson, cancellationToken);
 			}
 
 			compressed = ms.ToArray();

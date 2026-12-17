@@ -225,4 +225,8 @@
     .table tbody {
         transition: none;
     }
+
+    .table-responsive {
+        scroll-behavior: auto;
+    }
 }
