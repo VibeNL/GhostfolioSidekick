@@ -3,8 +3,8 @@ using System.Text.Json;
 namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 {
 	/// <summary>
-	/// Proxies the OpenAI-compatible inference surface of an external server (llama.cpp's llama-server):
-	/// chat completions are streamed through unchanged, and the loaded model is read from its /v1/models endpoint.
+	/// Proxies the OpenAI-compatible inference surface of an external server (llama.cpp's llama-server or Ollama):
+	/// chat completions are streamed through unchanged, and the servable models are read from the server's /v1/models endpoint.
 	/// All routes live under /v1 and are guarded by <see cref="AiServerAuth"/>; the upstream URL comes from AiServerOptions.BaseUrl.
 	/// </summary>
 	public static class AiServerProxy
@@ -59,10 +59,11 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 		private static readonly TimeSpan ModelStateProbeTimeout = TimeSpan.FromSeconds(10);
 
 		/// <summary>
-		/// Reads the model currently loaded on the external server from its OpenAI-compatible /v1/models endpoint.
-		/// Returns null when the server reports no model; throws HttpRequestException when the server is unreachable, errors, or does not respond within <see cref="ModelStateProbeTimeout"/>.
+		/// Reads the models the external server can serve from its OpenAI-compatible /v1/models endpoint
+		/// (Ollama lists every pulled model; llama-server reports its loaded model).
+		/// Returns an empty list when the server reports no models; throws HttpRequestException when the server is unreachable, errors, or does not respond within <see cref="ModelStateProbeTimeout"/>.
 		/// </summary>
-		internal static async Task<string?> TryGetLoadedModelAsync(HttpClient client, CancellationToken cancellationToken)
+		internal static async Task<List<string>> TryGetAvailableModelsAsync(HttpClient client, CancellationToken cancellationToken)
 		{
 			using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 			probeCts.CancelAfter(ModelStateProbeTimeout);
@@ -75,24 +76,40 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 				using var stream = await response.Content.ReadAsStreamAsync(probeCts.Token);
 				using var document = await JsonDocument.ParseAsync(stream, cancellationToken: probeCts.Token);
 				if (document.RootElement.TryGetProperty("data", out var data) &&
-					data.ValueKind == JsonValueKind.Array &&
-					data.GetArrayLength() > 0 &&
-					data[0].TryGetProperty("id", out var id) &&
-					id.ValueKind == JsonValueKind.String)
+					data.ValueKind == JsonValueKind.Array)
 				{
-					var modelId = id.GetString();
+					var models = new List<string>();
+					foreach (var item in data.EnumerateArray())
+					{
+						if (item.TryGetProperty("id", out var id) &&
+							id.ValueKind == JsonValueKind.String &&
+							!string.IsNullOrWhiteSpace(id.GetString()))
+						{
+							// Keep the id verbatim: it is what the client sends back as `model` (e.g. Ollama tags, including hf.co paths).
+							models.Add(id.GetString()!);
+						}
+					}
 
-					// The server may report a path or an alias; the catalog matches on GGUF file names.
-					return string.IsNullOrWhiteSpace(modelId) ? null : Path.GetFileName(modelId.Replace('\\', '/'));
+					return models;
 				}
 
-				return null;
+				return [];
 			}
 			catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
 			{
 				// The probe timed out against a server that accepted the connection but never responded: report it as unreachable so callers surface "not ready" instead of hanging.
 				throw new HttpRequestException($"The inference server did not respond within {ModelStateProbeTimeout.TotalSeconds:0} seconds.", exception);
 			}
+		}
+
+		/// <summary>
+		/// Reads the model currently loaded on the external server from its OpenAI-compatible /v1/models endpoint.
+		/// Returns null when the server reports no model; throws HttpRequestException when the server is unreachable, errors, or does not respond within <see cref="ModelStateProbeTimeout"/>.
+		/// </summary>
+		internal static async Task<string?> TryGetLoadedModelAsync(HttpClient client, CancellationToken cancellationToken)
+		{
+			var models = await TryGetAvailableModelsAsync(client, cancellationToken);
+			return models.Count > 0 ? models[0] : null;
 		}
 
 		/// <summary>

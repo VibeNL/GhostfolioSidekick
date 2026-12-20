@@ -13,7 +13,7 @@ You own the AI features of this .NET 11 solution. The stack is **Microsoft.Agent
 - `AI/AI.Functions/` — agent tools: `ResearchAgentFunction` + `ResearchAgentToolProvider`; `OnlineSearch/` Google Search service (HttpClient-based, MCP-style context).
 - `AI/AI.Agents/` — orchestration: `AgentOrchestrator` (session lifecycle, streaming via `RunStreamingAsync`, `FixupMemory()` tool-call display fixup), `GhostfolioSidekick.Create()` agent factory + system prompt builder, `AddAgents()` DI extension.
 - `PortfolioViewer/WASM.AI/` — WASM-side implementation: `WebLLMChatClient` (implements `ICustomChatClient` via JS interop in `InteropInstance.cs`), server inference client (`ServerInference/ServerInferenceChatClient`, OpenAI-compatible SSE against the API service proxy), shared prompt-based tool calling (`ToolCalling/ToolEnvelope.cs` — used by both backends), backend routing (`AiInference/ChatClientRouter`, `AiInferenceModeSelector`); wired up from `PortfolioViewer.WASM/Program.cs`.
-- `PortfolioViewer.ApiService/AiServer/` — server-side inference surface: authenticated proxy to an external llama.cpp `llama-server` (`AiServerProxy` streaming passthrough, `AiServerModelEndpoints`; config `AiServer:BaseUrl`, empty disables the feature).
+- `PortfolioViewer.ApiService/AiServer/` — server-side inference surface: authenticated proxy to any external OpenAI-compatible server (Ollama, llama.cpp's `llama-server`, ...) (`AiServerProxy` streaming passthrough, `AiServerModelEndpoints`; config `AiServer:BaseUrl`, empty disables the feature).
 
 ## Patterns to preserve
 - Chat clients are cloned per agent (`chatClient.Clone()`) and run with `ChatMode.ChatWithThinking`; the system prompt is built in `GhostfolioSidekick.BuildPrompt()` — keep it a single source of truth.
