@@ -1,4 +1,4 @@
-@./skills/uitest/SKILL.md
+# GhostfolioSidekick — agent instructions
 
 ## Mandatory post-change review
 

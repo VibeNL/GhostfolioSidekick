@@ -20,25 +20,32 @@
 
 - **.NET 11 SDK** (11.0.100+)
 - **WASM workload**: `dotnet workload install wasm-tools` before first build
-- **Playwright**: Browsers install during test runs
+- **Playwright**: Browsers must be installed before the first UI test run (see Testing below)
 - **Node.js**: TypeScript + Playwright
 
 ### Build Commands
 
 Build all 44 projects:
+```bash
 dotnet build
-**Expected**: Succeeds (~15-40s incremental), **15 pre-existing WASM0001 warnings OK** (SQLitePCLRaw `e_sqlite3` native/varargs functions, emitted by the WASM SDK for PortfolioViewer.WASM/ApiService — MSBuild task warnings, not compiler warnings). Compiler/analyzer warnings = errors via `Directory.Build.props` `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`.
+```
+**Expected**: Succeeds (~15-40s incremental), **15 pre-existing WASM0001 warnings OK** (SQLitePCLRaw `e_sqlite3` native/varargs functions, emitted by the WASM SDK for PortfolioViewer.WASM/ApiService — MSBuild task warnings, not compiler warnings). The exact baseline count drifts with dependency updates — treat any *new* warning class as a regression. Compiler/analyzer warnings = errors via `Directory.Build.props` `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`.
 
 **Important**: Run `dotnet workload restore` after clone or if WASM builds fail.
 
 ### Testing
 
 **Run all tests**:
+```bash
 dotnet test
+```
 **Tests with coverage** (CI):
+```bash
 dotnet tool install --global dotnet-coverage
 dotnet-coverage collect "dotnet test" -f xml -o "coverage.xml"
+```
 **Install Playwright browsers** (before UI tests):
+```bash
 # Install for all test projects
 find . -type f -name 'playwright.ps1' | while read script; do
   pwsh "$script" install
@@ -46,6 +53,7 @@ done
 
 # Or on Windows PowerShell:
 Get-ChildItem -Recurse -Include "playwright.ps1" | ForEach-Object { pwsh $_.FullName install }
+```
 **Test Projects**: `*.UnitTests` suffix + integration tests:
 - `PortfolioViewer.WASM.UITests` - Playwright UI tests (screenshots/videos on failure)
 - `IntegrationTests` - General integration tests
@@ -55,14 +63,20 @@ Get-ChildItem -Recurse -Include "playwright.ps1" | ForEach-Object { pwsh $_.Full
 ### Running the Application
 
 **Development (Aspire AppHost)**:
+```bash
 dotnet run --project PortfolioViewer/PortfolioViewer.AppHost/PortfolioViewer.AppHost.csproj
+```
 Launches Aspire dashboard + API service + Blazor WASM client.
 
 **GhostfolioSidekick Console App**:
+```bash
 dotnet run --project GhostfolioSidekick/GhostfolioSidekick.csproj
+```
 
 **Container Host (unified single-process host used by the Docker image)**:
+```bash
 dotnet run --project ContainerHost/ContainerHost.csproj
+```
 Runs API service + sidekick importer in one process.
 
 **Docker Build** (see `Dockerfile`):
@@ -74,6 +88,8 @@ Runs API service + sidekick importer in one process.
 ## Project Layout & Architecture
 
 ### Repository Structure
+
+```text
 /
 ├── .github/workflows/docker-publish.yml    # Main CI/CD pipeline
 ├── Directory.Build.props                   # TreatWarningsAsErrors=true for entire solution
@@ -109,10 +125,11 @@ Runs API service + sidekick importer in one process.
 ├── Utilities/                           # Common utilities
 ├── Tools/                               # Utility tools (ScraperUtilities)
 └── <Area>.UnitTests/                    # xUnit test project per area (top level, e.g. Parsers.UnitTests)
+```
 
 ### Key Architectural Patterns
 
-1. **Blazor WebAssembly + .NET Aspire**: PortfolioViewer use Aspire for orchestration (`PortfolioViewer.AppHost`). WASM client ↔ `PortfolioViewer.ApiService` backend.
+1. **Blazor WebAssembly + .NET Aspire**: PortfolioViewer uses Aspire for orchestration (`PortfolioViewer.AppHost`). WASM client ↔ `PortfolioViewer.ApiService` backend.
 
 2. **EF Core + SQLite**: All DB ops via `Database/DatabaseContext`. Migrations in `Database/Migrations/` (excluded from SonarQube).
 
@@ -129,6 +146,15 @@ Runs API service + sidekick importer in one process.
 - **`Directory.Packages.props`**: Central package management — all dependency versions live here; never inline `Version=` in `.csproj`.
 - **`GlobalSuppressions.cs`**: Code analysis suppressions (root).
 - **`appsettings.json`**: Settings in `GhostfolioSidekick/` + `PortfolioViewer.ApiService/`.
+
+### Project-Specific AGENTS.md Files
+
+Area-specific conventions live in nested `AGENTS.md` files — read the relevant one before working in that area:
+
+- `Database/AGENTS.md` — EF Core + SQLite migration hard rules and validation
+- `Parsers/AGENTS.md` — broker parser strategy pattern, fixtures, validation
+- `AI/AGENTS.md` — Microsoft.Agents.AI stack conventions
+- `PortfolioViewer/PortfolioViewer.WASM/AGENTS.md` — Blazor WASM client conventions (CSS placement, gotchas)
 
 ### Database & Migrations
 
