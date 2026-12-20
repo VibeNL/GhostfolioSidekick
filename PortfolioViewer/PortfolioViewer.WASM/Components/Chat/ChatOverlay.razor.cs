@@ -1,6 +1,7 @@
 using GhostfolioSidekick.AI.Agents;
 using GhostfolioSidekick.AI.Common;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.AiInference;
+using GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.WebLLM;
 using Markdig;
 using Microsoft.AspNetCore.Components;
@@ -14,6 +15,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 	{
 		[Inject] private IJSRuntime JS { get; set; }
 		[Inject] private ICustomChatClient ChatClient { get; set; } = default!;
+		[Inject] private ServerInferenceChatClient ServerChatClient { get; set; } = default!;
 
 		private bool IsOpen;
 		private string CurrentMessage = "";
@@ -35,10 +37,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		private readonly AgentLogger agentLogger;
 		private readonly IAiModelSelector modelSelector;
 		private readonly IAiInferenceModeSelector inferenceModeSelector;
+		private readonly IAiServerModelSelector serverModelSelector;
 		private string selectedModel = AiModelCatalog.Auto;
 		private string? effectiveModelId;
 
+		// Server models are dynamic (whatever the OpenAI-compatible server reports, e.g. Ollama tags): "" = Auto.
+		private IReadOnlyList<string> serverModels = [];
+		private string selectedServerModel = "";
+
 		internal IReadOnlyList<AiModelOption> ModelOptions => AiModelCatalog.Options;
+		internal IReadOnlyList<string> ServerModels => serverModels;
 		internal string SelectedModel => selectedModel;
 		// The selector locks only while a backend is actually starting up; picking a model before the first message must stay possible.
 		internal bool IsBusy => IsBotTyping || initializing;
@@ -46,7 +54,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		internal AiInferenceMode InferenceMode => inferenceModeSelector.Selected;
 
 		internal string? EffectiveModelLabel => IsServerInference
-			? AiModelCatalog.FindByGgufFile(effectiveModelId)?.Label ?? effectiveModelId
+			? AiModelCatalog.FindByServerModel(effectiveModelId)?.Label ?? effectiveModelId
 			: AiModelCatalog.Find(effectiveModelId)?.Label;
 
 		internal string EffectiveModelBadgeTitle => IsServerInference
@@ -60,13 +68,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 		// Model output is untrusted: DisableHtml escapes any raw HTML in the text instead of rendering it.
 		private readonly MarkdownPipeline pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().DisableHtml().Build();
 
-		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger, IAiModelSelector modelSelector, IAiInferenceModeSelector inferenceModeSelector)
+		public ChatOverlay(IJSRuntime JS, AgentOrchestrator agentOrchestrator, AgentLogger agentLogger, IAiModelSelector modelSelector, IAiInferenceModeSelector inferenceModeSelector, IAiServerModelSelector serverModelSelector)
 		{
 			orchestrator = agentOrchestrator;
 			this.agentLogger = agentLogger;
 			this.JS = JS;
 			this.modelSelector = modelSelector;
 			this.inferenceModeSelector = inferenceModeSelector;
+			this.serverModelSelector = serverModelSelector;
 			progress.ProgressChanged += OnWebLlmInitialization;
 
 			// Subscribe to AgentLogger event
@@ -80,25 +89,66 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			if (!modelSelectionLoaded)
 			{
 				modelSelectionLoaded = true;
-				selectedModel = await modelSelector.LoadSelectionAsync();
+				await modelSelector.LoadSelectionAsync();
+				selectedServerModel = await serverModelSelector.LoadSelectionAsync();
 				await inferenceModeSelector.LoadSelectionAsync();
 
-				// Server mode no longer offers per-model options (the operator picks the model when starting llama-server):
-				// normalize a stale persisted server-model selection to Auto so the dropdown display matches the state.
-				if (inferenceModeSelector.Selected == AiInferenceMode.Server && selectedModel != AiModelCatalog.Auto)
+				// Server mode offers the server's own models (OpenAI-compatible /v1/models, e.g. Ollama tags): load them into the dropdown.
+				if (inferenceModeSelector.Selected == AiInferenceMode.Server)
 				{
-					selectedModel = AiModelCatalog.Auto;
-					try
-					{
-						await modelSelector.SelectAsync(AiModelCatalog.Auto);
-					}
-					catch (Exception ex)
-					{
-						Console.WriteLine($"Failed to persist normalized AI selection: {ex.Message}");
-					}
+					await EnsureServerModelsAsync();
+					selectedModel = selectedServerModel == "" ? AiModelCatalog.Auto : selectedServerModel;
+				}
+				else
+				{
+					selectedModel = modelSelector.SelectedId;
 				}
 
 				StateHasChanged();
+			}
+		}
+
+		/// <summary>
+		/// Loads the models the inference server reports and drops a persisted selection the server no longer serves.
+		/// A null list means the server could not be reached: keep the current list and selection untouched.
+		/// </summary>
+		private async Task EnsureServerModelsAsync()
+		{
+			IReadOnlyList<string>? models;
+			try
+			{
+				models = await ServerChatClient.GetAvailableModelsAsync();
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"Failed to load the server model list: {ex.Message}");
+				return;
+			}
+
+			if (models is null)
+			{
+				// Unreachable right now: keep what we have; initialization surfaces the real error when a message is sent.
+				return;
+			}
+
+			serverModels = models;
+
+			if (selectedServerModel != "" && !models.Contains(selectedServerModel, StringComparer.OrdinalIgnoreCase))
+			{
+				selectedServerModel = "";
+				if (inferenceModeSelector.Selected == AiInferenceMode.Server)
+				{
+					selectedModel = AiModelCatalog.Auto;
+				}
+
+				try
+				{
+					await serverModelSelector.SelectAsync("");
+				}
+				catch (Exception ex)
+				{
+					Console.WriteLine($"Failed to persist normalized server model selection: {ex.Message}");
+				}
 			}
 		}
 
@@ -116,16 +166,46 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 			var modePart = value[..separatorIndex];
 			var modelId = value[(separatorIndex + 1)..];
 
-			if (!Enum.TryParse<AiInferenceMode>(modePart, ignoreCase: true, out var mode) || !AiModelCatalog.IsKnown(modelId))
+			if (!Enum.TryParse<AiInferenceMode>(modePart, ignoreCase: true, out var mode))
 			{
 				return;
 			}
 
-			selectedModel = modelId;
+			if (mode == AiInferenceMode.Server)
+			{
+				// Server models come from the server itself (no fixed catalog): accept Auto or any id the dropdown listed.
+				if (string.IsNullOrWhiteSpace(modelId))
+				{
+					return;
+				}
+
+				selectedServerModel = modelId == AiModelCatalog.Auto ? "" : modelId;
+				selectedModel = selectedServerModel == "" ? AiModelCatalog.Auto : selectedServerModel;
+
+				// The list can change while the chat is open (models pulled/removed): re-fetch so the dropdown stays truthful.
+				await EnsureServerModelsAsync();
+			}
+			else
+			{
+				if (!AiModelCatalog.IsKnown(modelId))
+				{
+					return;
+				}
+
+				selectedModel = modelId;
+			}
+
 			try
 			{
 				await inferenceModeSelector.SelectAsync(mode);
-				await modelSelector.SelectAsync(modelId);
+				if (mode == AiInferenceMode.Server)
+				{
+					await serverModelSelector.SelectAsync(selectedServerModel);
+				}
+				else
+				{
+					await modelSelector.SelectAsync(modelId);
+				}
 			}
 			catch (Exception ex)
 			{
@@ -155,6 +235,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Components.Chat
 				// Request wake lock when chat is opened. The model itself is not loaded here:
 				// it starts downloading on the first sent message, so opening the chat stays instant.
 				await RequestWakeLock();
+
+				// Refresh the server's model list on every open: models can be pulled or removed between sessions.
+				if (inferenceModeSelector.Selected == AiInferenceMode.Server)
+				{
+					await EnsureServerModelsAsync();
+				}
 			}
 			else
 			{

@@ -10,7 +10,7 @@ The AI stack is **Microsoft.Agents.AI** (.NET Agents SDK via central package man
 - `AI.Common/` — abstractions: `ICustomChatClient`, `IAgentToolProvider`, logging, model info.
 - `AI.Functions/` — agent tools (`ResearchAgentFunction` + tool provider; online search service).
 - `AI.Agents/` — orchestration: `AgentOrchestrator` (session lifecycle, streaming), agent factory + system prompt builder, DI extensions.
-- The WASM side lives in `PortfolioViewer.WASM.AI`: WebLLM chat client (JS interop) and `ServerInferenceChatClient` (SSE from the ApiService `/v1/chat/completions` proxy → external llama.cpp server). `ChatClientRouter` resolves Local/Server per call via the localStorage-backed `AiInferenceModeSelector` (user-selectable in the chat UI; no autodetection).
+- The WASM side lives in `PortfolioViewer.WASM.AI`: WebLLM chat client (JS interop) and `ServerInferenceChatClient` (SSE from the ApiService `/v1/chat/completions` proxy → external OpenAI-compatible server, e.g. Ollama or llama.cpp). Completions name the model per the OpenAI spec, resolved from the localStorage-backed `AiServerModelSelector` or the server's reported models. `ChatClientRouter` resolves Local/Server per call via the localStorage-backed `AiInferenceModeSelector` (user-selectable in the chat UI; no autodetection).
 
 ## Rules
 - Package versions change in `Directory.Packages.props` only; `Microsoft.Agents.AI*` is a version-locked family — bump together and expect API churn at the SDK boundary.

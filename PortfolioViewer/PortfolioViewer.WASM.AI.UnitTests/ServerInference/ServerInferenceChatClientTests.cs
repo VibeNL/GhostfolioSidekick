@@ -23,14 +23,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task Streaming_NoTools_YieldsDeltaTokens()
 		{
 			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(StateJson("test-model")); // Auto resolution asks the server which model to use first.
 			handler.Enqueue(Sse(Delta("Hel"), Delta("lo")));
 			var client = CreateClient(handler);
 
 			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null);
 
 			updates.Select(u => u.Text).Should().Equal("Hel", "lo");
-			handler.RequestBodies.Single().Should()
-				.Contain("\"stream\":true")
+			handler.RequestBodies.Last().Should()
+				.Contain("\"model\":\"test-model\"")
+				.And.Contain("\"stream\":true")
 				.And.Contain("\"role\":\"user\"")
 				.And.Contain("hi");
 		}
@@ -39,6 +41,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task Streaming_WithTools_YieldsFunctionCallNotTokens()
 		{
 			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(StateJson("test-model"));
 			handler.Enqueue(Sse(Delta(Envelope("my_tool", "{\"p\":\"v\"}"))));
 			var client = CreateClient(handler);
 			var tool = AIFunctionFactory.Create((string p) => Task.FromResult("result"), "my_tool");
@@ -56,6 +59,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task Streaming_MalformedToolCall_RetriesOnceWithHint()
 		{
 			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(StateJson("test-model"));
 			handler.Enqueue(Sse(Delta("""{"tool_calls": [""")));
 			handler.Enqueue(Sse(Delta(Envelope("my_tool", "{}"))));
 			var client = CreateClient(handler);
@@ -63,8 +67,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 
 			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Tools = [tool] });
 
-			handler.RequestBodies.Should().HaveCount(2);
-			handler.RequestBodies[1].Should().Contain("Reply again");
+			handler.RequestBodies.Should().HaveCount(3);
+			handler.RequestBodies[2].Should().Contain("Reply again");
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single().Name.Should().Be("my_tool");
 		}
 
@@ -72,6 +76,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task Streaming_MalformedToolCallTwice_EmitsFallbackMessage()
 		{
 			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(StateJson("test-model"));
 			handler.Enqueue(Sse(Delta("""{"tool_calls": [""")));
 			handler.Enqueue(Sse(Delta("""{"tool_calls":[{"id":"call_1","function":{"name":"my_tool" """)));
 			var client = CreateClient(handler);
@@ -79,7 +84,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 
 			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Tools = [tool] });
 
-			handler.RequestBodies.Should().HaveCount(2);
+			handler.RequestBodies.Should().HaveCount(3);
 			string.Concat(updates.Select(u => u.Text)).Should().Be(ToolEnvelope.MalformedToolCallFallbackMessage);
 			updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Should().BeEmpty();
 		}
@@ -88,6 +93,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task Streaming_WithTools_ProseAnswer_YieldsText()
 		{
 			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(StateJson("test-model"));
 			handler.Enqueue(Sse(Delta("Hello there")));
 			var client = CreateClient(handler);
 			var tool = AIFunctionFactory.Create((string p) => Task.FromResult("result"), "my_tool");
@@ -102,10 +108,101 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		public async Task Streaming_EndpointUnavailable_Throws()
 		{
 			var handler = new FakeHttpMessageHandler();
-			handler.Enqueue("", 503);
+			handler.Enqueue("", 503); // model state probe fails
+			handler.Enqueue("", 503); // completion endpoint fails
 			var client = CreateClient(handler);
 
 			await Assert.ThrowsAsync<HttpRequestException>(async () => await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null));
+		}
+
+		[Fact]
+		public async Task Streaming_UserSelection_SendsSelectedModel()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue(Sse(Delta("ok")));
+			var client = CreateClient(handler, serverSelector: new TestServerModelSelector("qwen3:8b"));
+
+			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null);
+
+			updates.Select(u => u.Text).Should().Equal("ok");
+
+			// An explicit selection skips the server probe and names the model directly (OpenAI spec).
+			handler.RequestBodies.Single().Should().Contain("\"model\":\"qwen3:8b\"");
+		}
+
+		[Fact]
+		public async Task Streaming_AutoSelection_UsesFirstServerReportedModel()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"loaded":null,"downloaded":[],"available":["qwen3:8b","qwen2.5:3b"]}""");
+			handler.Enqueue(Sse(Delta("ok")));
+			var client = CreateClient(handler);
+
+			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null);
+
+			updates.Select(u => u.Text).Should().Equal("ok");
+			handler.RequestBodies.Last().Should().Contain("\"model\":\"qwen3:8b\"");
+		}
+
+		[Fact]
+		public async Task Streaming_ServerUnreachable_OmitsModelFromRequest()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("", 503); // model state probe fails: no model is known
+			handler.Enqueue(Sse(Delta("ok")));
+			var client = CreateClient(handler);
+
+			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null);
+
+			updates.Select(u => u.Text).Should().Equal("ok");
+			handler.RequestBodies.Last().Should().NotContain("\"model\"");
+		}
+
+		[Fact]
+		public async Task Streaming_ModelRejected_RetriesWithServerDefault()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("", 404); // the server no longer serves the picked model
+			handler.Enqueue("""{"loaded":"default-model","downloaded":[],"available":["default-model"]}""");
+			handler.Enqueue(Sse(Delta("ok")));
+			var serverSelector = new TestServerModelSelector("stale-model");
+			var client = CreateClient(handler, serverSelector: serverSelector);
+
+			var updates = await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null);
+
+			updates.Select(u => u.Text).Should().Equal("ok");
+			handler.RequestBodies.Should().HaveCount(3); // rejected pick, state probe (empty body), retry
+			handler.RequestBodies[0].Should().Contain("\"model\":\"stale-model\"");
+			handler.RequestBodies[1].Should().Be("", "the middle request is the model-state probe");
+			handler.RequestBodies[2].Should().Contain("\"model\":\"default-model\"");
+			serverSelector.SelectedId.Should().Be("", "the stale selection is dropped so the next message uses the server default");
+		}
+
+		[Fact]
+		public async Task Streaming_ModelRejectedTwice_Throws()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("", 404);
+			handler.Enqueue("""{"loaded":null,"downloaded":[],"available":[]}""");
+			handler.Enqueue("", 404);
+			var client = CreateClient(handler, serverSelector: new TestServerModelSelector("stale-model"));
+
+			await Assert.ThrowsAsync<HttpRequestException>(async () => await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null));
+		}
+
+		[Fact]
+		public async Task Streaming_UnrelatedBadRequest_ThrowsWithoutTouchingSelection()
+		{
+			// A 400 is a request error (e.g. context length), not a model rejection: it must not retry or wipe the user's pick.
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"error":{"message":"context length exceeded"}}""", 400);
+			var serverSelector = new TestServerModelSelector("qwen3:8b");
+			var client = CreateClient(handler, serverSelector: serverSelector);
+
+			await Assert.ThrowsAsync<HttpRequestException>(async () => await CollectAsync(client, [new ChatMessage(ChatRole.User, "hi")], null));
+
+			handler.RequestBodies.Should().HaveCount(1, "a non-404 status is never retried");
+			serverSelector.SelectedId.Should().Be("qwen3:8b");
 		}
 
 		[Fact]
@@ -191,6 +288,45 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 		}
 
 		[Fact]
+		public async Task GetAvailableModelsAsync_ReturnsServerModels()
+		{
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"loaded":"qwen3:8b","downloaded":[],"available":["qwen3:8b","qwen2.5:3b"]}""");
+			var client = CreateClient(handler);
+
+			var models = await client.GetAvailableModelsAsync(TestContext.Current.CancellationToken);
+
+			models.Should().Equal("qwen3:8b", "qwen2.5:3b");
+		}
+
+		[Fact]
+		public async Task GetAvailableModelsAsync_ServerUnreachable_ReturnsNull()
+		{
+			// Null (not empty) lets the UI tell "couldn't ask" from "server has no models": a transient outage must not wipe the selection.
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("", 503);
+			var client = CreateClient(handler);
+
+			var models = await client.GetAvailableModelsAsync(TestContext.Current.CancellationToken);
+
+			models.Should().BeNull();
+		}
+
+		[Fact]
+		public async Task InitializeAsync_AnyAvailableModel_SkipsSelectRequest()
+		{
+			// Ollama-style server: /v1/models reports servable models; no llama.cpp-style selection/download is needed.
+			var handler = new FakeHttpMessageHandler();
+			handler.Enqueue("""{"loaded":"qwen3:8b","downloaded":[],"available":["qwen3:8b","qwen2.5:3b"]}""");
+			var progress = new ProgressRecorder();
+
+			await CreateClient(handler).InitializeAsync(progress, TestContext.Current.CancellationToken);
+
+			handler.RequestBodies.Should().HaveCount(1, "only the model-state probe runs");
+			progress.Reports.Select(r => r.Progress).Should().Equal(0.0, 1.0);
+		}
+
+		[Fact]
 		public void Clone_CopiesChatMode()
 		{
 			var client = CreateClient(new FakeHttpMessageHandler());
@@ -201,8 +337,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.ServerInference
 			clone.ChatMode.Should().Be(ChatMode.FunctionCalling);
 		}
 
-		private ServerInferenceChatClient CreateClient(FakeHttpMessageHandler handler, IAiModelSelector? selector = null) =>
-			new(new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") }, _logger.Object, selector ?? new TestAiModelSelector());
+		private ServerInferenceChatClient CreateClient(FakeHttpMessageHandler handler, IAiModelSelector? selector = null, IAiServerModelSelector? serverSelector = null) =>
+			new(new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") }, _logger.Object, selector ?? new TestAiModelSelector(), serverSelector ?? new TestServerModelSelector());
+
+		/// <summary>Emulates the API service's model-state payload: the first available model is the server default.</summary>
+		private static string StateJson(params string[] available) =>
+			JsonSerializer.Serialize(new { loaded = available.Length > 0 ? available[0] : null, downloaded = Array.Empty<string>(), available });
 
 		private static string SelectSse(params (string Event, string Data)[] events) =>
 			string.Join("", events.Select(e => $"event: {e.Event}\ndata: {e.Data}\n\n"));

@@ -96,6 +96,25 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI.UnitTests.WebLLM
 		}
 
 		[Fact]
+		public void FindByServerModel_MatchesFileNameOrPathEndingInIt()
+		{
+			// llama-server reports model ids as paths; the catalog option must still be found for the badge label.
+			AiModelCatalog.FindByServerModel("Qwen3-4B-Q4_K_M.gguf").Should().Be(AiModelCatalog.Options[0]);
+			AiModelCatalog.FindByServerModel("/models/Qwen3-4B-Q4_K_M.gguf").Should().Be(AiModelCatalog.Options[0]);
+			AiModelCatalog.FindByServerModel("qwen3-4b-q4_k_m.gguf").Should().Be(AiModelCatalog.Options[0]);
+			AiModelCatalog.FindByServerModel(null).Should().BeNull();
+			AiModelCatalog.FindByServerModel("nope.gguf").Should().BeNull();
+		}
+
+		[Fact]
+		public void FindByServerModel_OllamaStyleTags_NeverMatch()
+		{
+			// Ollama tags are dynamic server models with no catalog equivalent: callers fall back to the raw id.
+			AiModelCatalog.FindByServerModel("qwen3:8b").Should().BeNull();
+			AiModelCatalog.FindByServerModel("hf.co/user/repo:Q8_0").Should().BeNull();
+		}
+
+		[Fact]
 		public void Options_HaveDistinctGgufFiles()
 		{
 			var files = AiModelCatalog.Options.Select(o => o.GgufFile).ToList();

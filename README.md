@@ -297,20 +297,7 @@ See [RELEASE_NOTES.md](./RELEASE_NOTES.md) — highlights: PortfolioViewer is no
 
 **Status**: Alpha
 
-The Sidekick Assistant can use a LLM on a server. 
-Inference is delegated to an external [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` container; this image proxies it under `/v1` behind your access token.
-
-```yaml
-# add to your docker-compose.yml:
-  llama-server:
-    image: ghcr.io/ggml-org/llama.cpp:server
-    command: --hf-repo ggml-org/Qwen3-4B-GGUF --hf-file Qwen3-4B-Q4_K_M.gguf --host 0.0.0.0
-    ports:
-      - "8080:8080"
-
-# and point the sidekick at it (add to ghostfoliosidekick.environment):
-  - AISERVER__BASEURL=http://llama-server:8080
-```
+The Sidekick Assistant can use a LLM on a server. Any server exposing an OpenAI-compatible `/v1` API works (Ollama, llama.cpp, ...): set `AISERVER__BASEURL` to its URL and this image proxies it under `/v1` behind your access token. The chat lets you pick which model the server should use; `Auto` uses whatever the server serves by default.
 
 Without `AISERVER__BASEURL` set, server inference stays disabled.
 

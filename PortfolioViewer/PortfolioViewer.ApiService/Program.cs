@@ -96,7 +96,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.SuppressAsyncSuffixInActionNames = false;
 			});
 
-			// Server-side LLM inference via an external OpenAI-compatible server (llama.cpp's llama-server), proxied under /v1.
+			// Server-side LLM inference via an external OpenAI-compatible server (Ollama, llama.cpp's llama-server, ...), proxied under /v1.
 			var aiServerOptions = builder.Configuration.GetSection(AiServerOptions.SectionName).Get<AiServerOptions>() ?? new AiServerOptions();
 			var aiServerEnabled = false;
 			if (!string.IsNullOrWhiteSpace(aiServerOptions.BaseUrl))

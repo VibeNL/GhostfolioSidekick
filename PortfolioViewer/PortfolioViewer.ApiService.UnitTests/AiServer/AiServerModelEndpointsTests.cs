@@ -13,7 +13,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 {
 	/// <summary>
 	/// Tests for the model management endpoints and chat proxy (GET /v1/models/state, POST /v1/models/select, POST /v1/chat/completions).
-	/// The external inference server is emulated with a fake HTTP handler: no real llama-server is required.
+	/// The external inference server (Ollama, llama-server, ...) is emulated with a fake HTTP handler: no real server is required.
 	/// </summary>
 	public class AiServerModelEndpointsTests : IAsyncLifetime, IAsyncDisposable
 	{
@@ -59,18 +59,34 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 			using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
 			doc.RootElement.GetProperty("loaded").GetString().Should().Be("Qwen3-4B-Q4_K_M.gguf");
 			doc.RootElement.GetProperty("downloaded").GetArrayLength().Should().Be(0);
+			doc.RootElement.GetProperty("available").EnumerateArray().Select(e => e.GetString()).Should().Equal("Qwen3-4B-Q4_K_M.gguf");
 		}
 
 		[Fact]
-		public async Task ModelsState_UpstreamReportsPath_NormalizesToFileName()
+		public async Task ModelsState_UpstreamReportsMultipleModels_ReturnsAllAsAvailable()
 		{
+			// Ollama lists every pulled model at /v1/models; the first one doubles as the default.
+			_upstream.EnqueueJson("""{"data":[{"id":"qwen3:8b"},{"id":"qwen2.5:3b"}]}""");
+
+			var response = await _client.GetAsync("/v1/models/state", TestContext.Current.CancellationToken);
+			response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+			using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+			doc.RootElement.GetProperty("loaded").GetString().Should().Be("qwen3:8b");
+			doc.RootElement.GetProperty("available").EnumerateArray().Select(e => e.GetString()).Should().Equal("qwen3:8b", "qwen2.5:3b");
+		}
+
+		[Fact]
+		public async Task ModelsState_UpstreamReportsPath_KeepsIdVerbatim()
+		{
+			// The id is sent back as `model` in completions, so it must survive the round-trip unchanged (e.g. Ollama hf.co paths).
 			_upstream.EnqueueJson("""{"data":[{"id":"/models/Qwen3-0.6B-Q8_0.gguf"}]}""");
 
 			var response = await _client.GetAsync("/v1/models/state", TestContext.Current.CancellationToken);
 			response.StatusCode.Should().Be(HttpStatusCode.OK);
 
 			using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
-			doc.RootElement.GetProperty("loaded").GetString().Should().Be("Qwen3-0.6B-Q8_0.gguf");
+			doc.RootElement.GetProperty("loaded").GetString().Should().Be("/models/Qwen3-0.6B-Q8_0.gguf");
 		}
 
 		[Fact]
@@ -83,6 +99,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.AiServer
 
 			using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
 			doc.RootElement.GetProperty("loaded").ValueKind.Should().Be(JsonValueKind.Null);
+			doc.RootElement.GetProperty("available").GetArrayLength().Should().Be(0);
 		}
 
 		[Fact]

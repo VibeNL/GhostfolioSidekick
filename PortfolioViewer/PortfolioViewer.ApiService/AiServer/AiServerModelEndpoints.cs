@@ -4,10 +4,10 @@ using GhostfolioSidekick.AI.Common;
 namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 {
 	/// <summary>
-	/// Model management endpoints for the proxied inference server: reports which model is loaded and validates
-	/// selections against the catalog. The external server (llama.cpp's llama-server) is provisioned by its operator;
+	/// Model management endpoints for the proxied inference server: reports which models the server can serve (OpenAI-compatible /v1/models)
+	/// and validates catalog selections. The external server (Ollama, llama.cpp's llama-server, ...) is provisioned by its operator;
 	/// this service cannot download or swap models on its behalf, so a selection succeeds when the server already
-	/// runs any model and otherwise fails with guidance on how to start it.
+	/// serves any model and otherwise fails with guidance on how to make one available.
 	/// </summary>
 	public static class AiServerModelEndpoints
 	{
@@ -18,8 +18,9 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 			{
 				try
 				{
-					var loaded = await AiServerProxy.TryGetLoadedModelAsync(httpClientFactory.CreateClient(AiServerProxy.ClientName), context.RequestAborted);
-					return Results.Json(new { loaded, downloaded = Array.Empty<string>() });
+					// OpenAI-compatible servers list their servable models at /v1/models (Ollama: every pulled model, llama-server: its loaded model).
+					var models = await AiServerProxy.TryGetAvailableModelsAsync(httpClientFactory.CreateClient(AiServerProxy.ClientName), context.RequestAborted);
+					return Results.Json(new { loaded = models.FirstOrDefault(), downloaded = Array.Empty<string>(), available = models });
 				}
 				catch (Exception ex) when (ex is HttpRequestException or JsonException)
 				{
@@ -79,7 +80,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 					}
 					else
 					{
-						var message = $"No model is loaded on the inference server. Start it with a catalog model, e.g.: --hf-repo {option.GgufRepo} --hf-file {option.GgufFile}";
+						// Keep the guidance server-agnostic: the OpenAI-compatible surface is the same, only provisioning differs.
+						var message = $"No model is available on the inference server. Make one available first — for Ollama: pull a model (e.g. ollama pull qwen3:4b); for llama-server: start it with a catalog model, e.g.: --hf-repo {option.GgufRepo} --hf-file {option.GgufFile}";
 						await WriteEventAsync(context, "error", new { message });
 					}
 				}

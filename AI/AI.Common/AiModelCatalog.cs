@@ -45,6 +45,23 @@ namespace GhostfolioSidekick.AI.Common
 		public static AiModelOption? FindByGgufFile(string? ggufFile) => ggufFile == null ? null : Options.FirstOrDefault(o => o.GgufFile.Equals(ggufFile, StringComparison.OrdinalIgnoreCase));
 
 		/// <summary>
+		/// Finds a catalog option for a model id as reported by an inference server: matches a GGUF file name or a path ending in one
+		/// (llama-server reports paths). Ollama-style tags match nothing, so callers fall back to the raw id.
+		/// </summary>
+		public static AiModelOption? FindByServerModel(string? serverModel)
+		{
+			if (serverModel is null)
+			{
+				return null;
+			}
+
+			var fileName = Path.GetFileName(serverModel.Replace('\\', '/'));
+			return Options.FirstOrDefault(o =>
+				o.GgufFile.Equals(serverModel, StringComparison.OrdinalIgnoreCase) ||
+				o.GgufFile.Equals(fileName, StringComparison.OrdinalIgnoreCase));
+		}
+
+		/// <summary>
 		/// The ordered preference ladder for a selection: the selected model first, then smaller models as fallbacks.
 		/// Auto or an unknown value yields the full list (largest first).
 		/// </summary>

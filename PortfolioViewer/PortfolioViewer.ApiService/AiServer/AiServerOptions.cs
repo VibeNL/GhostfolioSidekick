@@ -2,7 +2,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.AiServer
 {
 	/// <summary>
 	/// Configuration for the server-side LLM inference. Bound to the "AiServer" section.
-	/// Inference is delegated to an external OpenAI-compatible server (llama.cpp's llama-server);
+	/// Inference is delegated to an external OpenAI-compatible server (Ollama, llama.cpp's llama-server, ...);
 	/// this service proxies its API under /v1 behind the app's bearer token.
 	/// </summary>
 	public sealed class AiServerOptions

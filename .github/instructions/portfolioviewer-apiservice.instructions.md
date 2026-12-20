@@ -12,7 +12,7 @@ ASP.NET Core backend serving the Blazor WASM client (static files + SPA fallback
 
 ## Server-side AI inference (`AiServer/`)
 
-- Delegates to an external OpenAI-compatible server (llama.cpp's `llama-server`), configured via `AiServer:BaseUrl`; proxies `/v1/*` (chat completions + model management) behind the app's bearer token (`AiServerAuth`, fixed-time comparison against `GhostfolioAccessToken`).
+- Delegates to an external OpenAI-compatible server (Ollama, llama.cpp's `llama-server`, ...), configured via `AiServer:BaseUrl`; proxies `/v1/*` (chat completions + model management) behind the app's bearer token (`AiServerAuth`, fixed-time comparison against `GhostfolioAccessToken`).
 - Not configured → explicit 503 JSON on `/v1`; never let the SPA fallback answer it.
 - The AI proxy HttpClient (`AiServerProxy.ClientName`) has `Timeout.InfiniteTimeSpan` and deliberately **no** resilience handler — streaming completions run for minutes and Polly retries only delay failure detection. Don't add `.AddStandardResilienceHandler()` to that client; the unnamed default client used by `ProxyController` deliberately has one.
 - Keep the protected surface defined in one place: `AiServerAuth.Protects` is reused by both the auth guard and the 503 fallback.

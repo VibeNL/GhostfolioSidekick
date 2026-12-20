@@ -29,10 +29,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.AI
 				.ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan)
 				.AddHttpMessageHandler(sp => new AiServerBearerTokenHandler(sp.GetRequiredService<IJSRuntime>()));
 
+			services.AddSingleton<IAiServerModelSelector, AiServerModelSelector>();
+
 			services.AddSingleton<ServerInferenceChatClient>(s => new ServerInferenceChatClient(
 				s.GetRequiredService<IHttpClientFactory>().CreateClient(ServerInferenceChatClient.ClientName),
 				s.GetRequiredService<ILogger<ServerInferenceChatClient>>(),
-				s.GetRequiredService<IAiModelSelector>()
+				s.GetRequiredService<IAiModelSelector>(),
+				s.GetRequiredService<IAiServerModelSelector>()
 			));
 
 			services.AddSingleton<IAiInferenceModeSelector>(s => new AiInferenceModeSelector(

@@ -23,13 +23,17 @@
 			<div style="background-color: #2563eb; color: white; padding: 16px; display: flex; justify-content: space-between; align-items: center;">
 				<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
 					<span style="font-size: 18px; font-weight: bold;">Sidekick Assistant</span>
-					<select id="ai-selection" @onchange="OnSelectionChanged" disabled="@IsBusy" title="Where the AI runs. Server = llama-server on your server (the operator picks its model); Local = WebGPU in this browser, where Auto picks the largest model that fits."
+					<select id="ai-selection" @onchange="OnSelectionChanged" disabled="@IsBusy" title="Where the AI runs. Server = an OpenAI-compatible server (e.g. Ollama or llama-server); pick which of its models to use. Local = WebGPU in this browser, where Auto picks the largest model that fits."
 							style="background-color: rgba(255,255,255,0.15); color: white; border: 1px solid rgba(255,255,255,0.4); border-radius: 8px; padding: 2px 6px; font-size: 12px;">
 						<option value="@SelectionValue(AiInferenceMode.Server, AiModelCatalog.Auto)" selected="@(InferenceMode == AiInferenceMode.Server && SelectedModel == AiModelCatalog.Auto)" style="color: black;">@AiInferenceMode.Server · Auto</option>
 						<option value="@SelectionValue(AiInferenceMode.Local, AiModelCatalog.Auto)" selected="@(InferenceMode == AiInferenceMode.Local && SelectedModel == AiModelCatalog.Auto)" style="color: black;">@AiInferenceMode.Local · Auto</option>
 						@foreach (var option in ModelOptions)
 						{
 							<option value="@SelectionValue(AiInferenceMode.Local, option.Id)" selected="@(InferenceMode == AiInferenceMode.Local && SelectedModel == option.Id)" style="color: black;">@AiInferenceMode.Local · @option.Label</option>
+						}
+						@foreach (var model in ServerModels)
+						{
+							<option value="@SelectionValue(AiInferenceMode.Server, model)" selected="@(InferenceMode == AiInferenceMode.Server && SelectedModel == model)" style="color: black;">@AiInferenceMode.Server · @model</option>
 						}
 					</select>
 					@if (!string.IsNullOrWhiteSpace(EffectiveModelLabel))
