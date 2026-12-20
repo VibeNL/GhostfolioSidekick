@@ -6,7 +6,7 @@
 
 1. **GhostfolioSidekick** - Docker container, auto-imports broker/crypto transactions to Ghostfolio hourly
 2. **PortfolioViewer** - Blazor WebAssembly + .NET Aspire for portfolio analysis/visualization
-3. **AI Components** - Microsoft.Agents.AI agents/tools + WebLLM chat client
+3. **AI Components** - Microsoft.Agents.AI agents/tools + WebLLM chat client + optional server-side inference proxy
 4. **Supporting Libraries** - Parsers, DB, API integrations, utilities
 
 **Size**: 44 projects, single solution  
@@ -151,9 +151,11 @@ Runs API service + sidekick importer in one process.
 
 Area-specific conventions live in nested `AGENTS.md` files — read the relevant one before working in that area:
 
+- `GhostfolioSidekick/AGENTS.md` — main host: scheduled-task pipeline, DI, configuration
 - `Database/AGENTS.md` — EF Core + SQLite migration hard rules and validation
 - `Parsers/AGENTS.md` — broker parser strategy pattern, fixtures, validation
 - `AI/AGENTS.md` — Microsoft.Agents.AI stack conventions
+- `PortfolioViewer/PortfolioViewer.ApiService/AGENTS.md` — backend: pipeline order, gRPC-Web, AI inference proxy
 - `PortfolioViewer/PortfolioViewer.WASM/AGENTS.md` — Blazor WASM client conventions (CSS placement, gotchas)
 
 ### Database & Migrations
