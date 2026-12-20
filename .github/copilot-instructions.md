@@ -147,16 +147,16 @@ Runs API service + sidekick importer in one process.
 - **`GlobalSuppressions.cs`**: Code analysis suppressions (root).
 - **`appsettings.json`**: Settings in `GhostfolioSidekick/` + `PortfolioViewer.ApiService/`.
 
-### Project-Specific AGENTS.md Files
+### Project-Specific Instruction Files
 
-Area-specific conventions live in nested `AGENTS.md` files — read the relevant one before working in that area:
+Area-specific conventions live in path-filtered instruction files under `.github/instructions/` (each scoped to its area via `applyTo`) — read the relevant one before working in that area:
 
-- `GhostfolioSidekick/AGENTS.md` — main host: scheduled-task pipeline, DI, configuration
-- `Database/AGENTS.md` — EF Core + SQLite migration hard rules and validation
-- `Parsers/AGENTS.md` — broker parser strategy pattern, fixtures, validation
-- `AI/AGENTS.md` — Microsoft.Agents.AI stack conventions
-- `PortfolioViewer/PortfolioViewer.ApiService/AGENTS.md` — backend: pipeline order, gRPC-Web, AI inference proxy
-- `PortfolioViewer/PortfolioViewer.WASM/AGENTS.md` — Blazor WASM client conventions (CSS placement, gotchas)
+- `.github/instructions/ghostfolio-sidekick-host.instructions.md` — main host: scheduled-task pipeline, DI, configuration
+- `.github/instructions/database.instructions.md` — EF Core + SQLite migration hard rules and validation
+- `.github/instructions/parsers.instructions.md` — broker parser strategy pattern, fixtures, validation
+- `.github/instructions/ai.instructions.md` — Microsoft.Agents.AI stack conventions
+- `.github/instructions/portfolioviewer-apiservice.instructions.md` — backend: pipeline order, gRPC-Web, AI inference proxy
+- `.github/instructions/portfolioviewer-wasm.instructions.md` — Blazor WASM client conventions (CSS placement, gotchas)
 
 ### Database & Migrations
 

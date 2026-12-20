@@ -1,3 +1,7 @@
+---
+applyTo: 'Database/**'
+---
+
 # Database — EF Core + SQLite conventions
 
 - Context: `DatabaseContext`; migrations in `Migrations/` (excluded from SonarQube). Apps apply pending migrations at startup — no manual DB update in normal operation.

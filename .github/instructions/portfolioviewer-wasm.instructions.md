@@ -1,3 +1,7 @@
+---
+applyTo: 'PortfolioViewer/PortfolioViewer.WASM/**'
+---
+
 # PortfolioViewer.WASM — Blazor WASM client conventions
 
 ## CSS placement (pick by scope; never define one selector in two places)

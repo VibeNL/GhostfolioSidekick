@@ -1,3 +1,7 @@
+---
+applyTo: 'GhostfolioSidekick/**'
+---
+
 # GhostfolioSidekick — main sidekick host
 
 The scheduled-work engine that imports broker files, gathers market data, calculates performance, and syncs everything to Ghostfolio. Runs standalone (`dotnet run --project GhostfolioSidekick/GhostfolioSidekick.csproj`) or embedded via `SidekickHost.Build()` — ContainerHost runs it in the same process as the PortfolioViewer API service.

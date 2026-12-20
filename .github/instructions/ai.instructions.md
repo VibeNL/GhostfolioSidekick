@@ -1,3 +1,7 @@
+---
+applyTo: 'AI/**'
+---
+
 # AI — Microsoft.Agents.AI stack conventions
 
 The AI stack is **Microsoft.Agents.AI** (.NET Agents SDK via central package management) + `Microsoft.Extensions.AI.Abstractions` — not Semantic Kernel.
@@ -12,7 +16,7 @@ The AI stack is **Microsoft.Agents.AI** (.NET Agents SDK via central package man
 - Package versions change in `Directory.Packages.props` only; `Microsoft.Agents.AI*` is a version-locked family — bump together and expect API churn at the SDK boundary.
 - New tools = new `IAgentToolProvider` registered in DI, never hardcoded tool lists at call sites.
 - Streaming responses are `IAsyncEnumerable<AgentResponseUpdate>`; `FixupMemory()` attaches `tool_call` additional properties for UI display — don't break the message-shape contract the WASM UI renders.
-- No API keys or credentials in code, prompts, or test fixtures. WebLLM stays fully client-side; optional server-side inference goes through the ApiService `/v1` proxy (bearer-token protected — see `PortfolioViewer/PortfolioViewer.ApiService/AGENTS.md`).
+- No API keys or credentials in code, prompts, or test fixtures. WebLLM stays fully client-side; optional server-side inference goes through the ApiService `/v1` proxy (bearer-token protected — see `.github/instructions/portfolioviewer-apiservice.instructions.md`).
 - Both inference paths must share the extracted `ToolEnvelope` tool-calling logic (in `PortfolioViewer.WASM.AI`) so function-calling behavior stays identical.
 
 ## Validation

@@ -1,3 +1,7 @@
+---
+applyTo: 'PortfolioViewer/PortfolioViewer.ApiService/**'
+---
+
 # PortfolioViewer.ApiService — backend conventions
 
 ASP.NET Core backend serving the Blazor WASM client (static files + SPA fallback), REST controllers, a gRPC-Web sync service, and the optional server-side LLM inference proxy. Also embedded in ContainerHost (single-process image).
