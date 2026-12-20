@@ -1,3 +1,7 @@
+---
+applyTo: 'Parsers/**'
+---
+
 # Parsers — broker/exchange importers
 
 Strategy pattern: one class per broker implementing `IActivityFileImporter` or `IHistoryDataFileImporter` (both extend `IFileImporter`), sharing the base in `RecordBaseImporter.cs`. Importers are auto-registered by hosts (`RegisterAllWithInterface<IFileImporter>` in `GhostfolioSidekick/Program.cs`) and self-select at runtime via `CanParse(file)` — no manual wiring, but keep `CanParse` precise so a file matches exactly one importer.

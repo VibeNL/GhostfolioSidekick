@@ -88,6 +88,7 @@ namespace GhostfolioSidekick.UnitTests
 
 			// Act
 			await service.StartAsync(CancellationToken.None);
+			await service.StopAsync(CancellationToken.None);
 
 			// Assert
 			loggerMock.Verify(logger => logger.Log(
@@ -126,6 +127,7 @@ namespace GhostfolioSidekick.UnitTests
 			// Act
 			await service.StartAsync(CancellationToken.None);
 			await WaitForDoWorkInvocationsAsync(new[] { scheduledWorkMock1, scheduledWorkMock2 }, new[] { 1, 1 }, TestContext.Current.CancellationToken);
+			await service.StopAsync(CancellationToken.None);
 
 			// Assert
 			scheduledWorkMock1.Verify(x => x.DoWork(It.IsAny<ILogger>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -159,6 +161,7 @@ namespace GhostfolioSidekick.UnitTests
 			// Act
 			await service.StartAsync(CancellationToken.None);
 			await WaitForDoWorkInvocationsAsync(new[] { scheduledWorkMock1, scheduledWorkMock2 }, new[] { 2, 1 }, TestContext.Current.CancellationToken);
+			await service.StopAsync(CancellationToken.None);
 
 			// Assert
 			scheduledWorkMock1.Verify(x => x.DoWork(It.IsAny<ILogger>(), It.IsAny<CancellationToken>()), Times.AtLeast(2)); // Should execute multiple times
@@ -227,6 +230,7 @@ namespace GhostfolioSidekick.UnitTests
 			// Act
 			await service.StartAsync(CancellationToken.None);
 			await WaitForDoWorkInvocationsAsync(new[] { scheduledWorkMock1, scheduledWorkMock2 }, new[] { 1, 1 }, TestContext.Current.CancellationToken);
+			await service.StopAsync(CancellationToken.None);
 
 			// Assert
 			scheduledWorkMock1.Verify(x => x.DoWork(It.IsAny<ILogger>(), It.IsAny<CancellationToken>()), Times.Once);
