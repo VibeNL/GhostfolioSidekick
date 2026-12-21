@@ -30,6 +30,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 		private IJSObjectReference? mermaidmodule;
 		private Timer? refreshTimer;
 		private Timer? versionCheckTimer;
+		private ProgressRenderThrottler? _progressRenderThrottler;
+		private ProgressRenderThrottler progressRenderThrottler => _progressRenderThrottler ??= new(() => InvokeAsync(StateHasChanged));
 
 		private string CurrentAction = "Idle";
 		private int Progress;
@@ -105,7 +107,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			{
 				CurrentAction = update.action;
 				Progress = update.progress;
-				StateHasChanged(); // Update the UI
+				progressRenderThrottler.Report(); // Coalesced UI update (at most once per ~250 ms)
 			});
 
 			try
@@ -140,7 +142,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				IsSyncing = false;
 				CurrentAction = "Idle";
 				Progress = 0;
-				StateHasChanged();
+				await InvokeAsync(StateHasChanged);
 			}
 		}
 
@@ -173,7 +175,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			{
 				CurrentAction = update.action;
 				Progress = update.progress;
-				StateHasChanged(); // Update the UI
+				progressRenderThrottler.Report(); // Coalesced UI update (at most once per ~250 ms)
 			});
 
 			try
@@ -199,6 +201,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				IsSyncing = false;
 				CurrentAction = "Idle";
 				Progress = 0;
+
+				// Flush the final state so the last progress update is never lost.
+				await InvokeAsync(StateHasChanged);
 			}
 		}
 
@@ -371,6 +376,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			mermaidmodule?.DisposeAsync();
 			refreshTimer?.Dispose();
 			versionCheckTimer?.Dispose();
+			_progressRenderThrottler?.Dispose();
 		}
 	}
 }

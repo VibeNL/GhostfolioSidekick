@@ -22,6 +22,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		private readonly string[] TablesToIgnore = ["sqlite_sequence", "__EFMigrationsHistory", "__EFMigrationsLock"];
 
 		const int pageSize = 10_000;
+		const int insertBatchSize = 500; // Number of rows per multi-row INSERT statement
+		const int SqliteMaxVariableCount = 32_766; // SQLITE_MAX_VARIABLE_NUMBER
 		const int PartialSyncBufferDays = 1; // Buffer to ensure we don't miss any data
 
 		private GrpcChannel? _grpcChannel;
@@ -162,7 +164,22 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		private async Task ReloadCached()
 		{
 			await currencyExchange.ClearCache();
-			await currencyExchange.PreloadAllExchangeRates();
+
+			// Preloading all exchange rates can be slow. Run it in the background so it doesn't
+			// block sync completion; CurrencyExchange falls back to an on-demand preload on cache miss.
+			_ = PreloadExchangeRatesInBackground();
+		}
+
+		private async Task PreloadExchangeRatesInBackground()
+		{
+			try
+			{
+				await currencyExchange.PreloadAllExchangeRates();
+			}
+			catch (Exception ex)
+			{
+				logger.LogWarning(ex, "Background exchange rate preload failed");
+			}
 		}
 
 		private async Task<bool> TryPartialSync(SyncService.SyncServiceClient grpcClient, DateTime lastSyncTime, IProgress<(string action, int progress)>? progress, CancellationToken cancellationToken)
@@ -370,17 +387,51 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 		private async Task SyncTableDataFull(SyncService.SyncServiceClient grpcClient, DatabaseContext databaseContext, string tableName, CancellationToken cancellationToken)
 		{
-			await foreach (var dataChunk in FetchDataAsync(grpcClient, tableName, cancellationToken))
-			{
-				await InsertDataAsync(databaseContext, tableName, dataChunk, cancellationToken);
-			}
+			await SyncChunksWithPrefetchAsync(
+				FetchDataAsync(grpcClient, tableName, cancellationToken),
+				(chunk, ct) => InsertDataAsync(databaseContext, tableName, chunk, ct),
+				cancellationToken);
 		}
 
 		private async Task SyncTableDataSince(SyncService.SyncServiceClient grpcClient, DatabaseContext databaseContext, string tableName, string sinceDateString, CancellationToken cancellationToken)
 		{
-			await foreach (var dataChunk in FetchDataSinceAsync(grpcClient, tableName, sinceDateString, cancellationToken))
+			await SyncChunksWithPrefetchAsync(
+				FetchDataSinceAsync(grpcClient, tableName, sinceDateString, cancellationToken),
+				(chunk, ct) => InsertDataAsync(databaseContext, tableName, chunk, ct),
+				cancellationToken);
+		}
+
+		/// <summary>
+		/// Processes each data chunk while prefetching the next chunk in the background (single-slot pipeline).
+		/// Disposing the enumerator cancels any in-flight gRPC call on cancellation or failure.
+		/// </summary>
+		internal static async Task SyncChunksWithPrefetchAsync(
+			IAsyncEnumerable<List<Dictionary<string, object>>> chunks,
+			Func<List<Dictionary<string, object>>, CancellationToken, Task> processChunkAsync,
+			CancellationToken cancellationToken)
+		{
+			await using var enumerator = chunks.GetAsyncEnumerator(cancellationToken);
+
+			// Fetch chunk N+1 while chunk N is being processed.
+			var pendingFetch = enumerator.MoveNextAsync().AsTask();
+
+			try
 			{
-				await InsertDataAsync(databaseContext, tableName, dataChunk, cancellationToken);
+				while (await pendingFetch.ConfigureAwait(false))
+				{
+					var chunk = enumerator.Current;
+					pendingFetch = enumerator.MoveNextAsync().AsTask();
+					await processChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+				}
+			}
+			catch
+			{
+				// Observe the pending fetch without awaiting it, so its exception doesn't surface
+				// as unobserved. Awaiting it here would block error propagation until the in-flight
+				// gRPC page has fully arrived. Disposing the enumerator below cancels the in-flight call.
+				_ = pendingFetch.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
+
+				throw;
 			}
 		}
 
@@ -466,7 +517,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA cache_size =1000000;", cancellationToken);
+			await databaseContext.ExecutePragma("PRAGMA cache_size = 65536;", cancellationToken); // ~64 MB, mobile-safe
 			await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
@@ -492,29 +543,27 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				var totalWrittenTable = 0;
 				progress?.Report(($"Syncing data for table: {table.Name} ({table.Count} rows)...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
 
-				await foreach (var dataChunk in FetchDataAsync(grpcClient, table.Name, cancellationToken))
-				{
-					progress?.Report(($"Inserting data into table: {table.Name} ({totalWrittenTable}/{table.Count})...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-					await InsertDataAsync(databaseContext, table.Name, dataChunk, cancellationToken);
-					totalWrittenTable += dataChunk.Count;
-					recordsWritten += dataChunk.Count;
-					progress?.Report(($"Inserted {totalWrittenTable}/{table.Count} records into table: {table.Name}...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-				}
+				await SyncChunksWithPrefetchAsync(
+					FetchDataAsync(grpcClient, table.Name, cancellationToken),
+					async (dataChunk, ct) =>
+					{
+						progress?.Report(($"Inserting data into table: {table.Name} ({totalWrittenTable}/{table.Count})...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+						await InsertDataAsync(databaseContext, table.Name, dataChunk, ct);
+						totalWrittenTable += dataChunk.Count;
+						recordsWritten += dataChunk.Count;
+						progress?.Report(($"Inserted {totalWrittenTable}/{table.Count} records into table: {table.Name}...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+					},
+					cancellationToken);
 
 				logger.LogInformation("Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records",
 					table.Name, totalWrittenTable, table.Count);
 			}
 
-			// Step 4: Enable constraints on DB
+			// Step 4: Enable constraints on DB and finalize sync pragmas
 			await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", cancellationToken);
-
-			// Step 5: Finalize sync
-			await databaseContext.ExecutePragma("PRAGMA journal_mode = DELETE;", cancellationToken); // Use simpler journaling mode
-			await databaseContext.ExecutePragma("PRAGMA synchronous = FULL;", cancellationToken); // Force immediate writes
-			await databaseContext.ExecutePragma("PRAGMA cache_size = -2000;", cancellationToken); // Limit cache size to force writes
 
 			await sqlitePersistence.SaveChangesAsync();
 
@@ -679,12 +728,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			};
 		}
 
-		private async Task InsertDataAsync(DatabaseContext databaseContext, string tableName, List<Dictionary<string, object>> dataChunk, CancellationToken cancellationToken)
+		internal async Task InsertDataAsync(DatabaseContext databaseContext, string tableName, List<Dictionary<string, object>> dataChunk, CancellationToken cancellationToken)
 		{
-			Console.WriteLine($"InsertDataAsync executing");
-
-			var stopwatch = System.Diagnostics.Stopwatch.StartNew(); // Start timing
-
 			// Early return if no data to insert
 			if (dataChunk.Count == 0)
 			{
@@ -694,29 +739,51 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 			try
 			{
+				var keys = dataChunk[0].Keys.ToArray();
+				var columns = string.Join(", ", keys.Select(key => $"\"{key}\""));
+
 				using var transaction = await databaseContext.Database.BeginTransactionAsync(cancellationToken);
-				var columns = string.Join(", ", dataChunk[0].Keys.Select(key => $"\"{key}\""));
-				using var connection = databaseContext.Database.GetDbConnection();
+				// Do not dispose the connection - it is owned by the DbContext.
+				var connection = databaseContext.Database.GetDbConnection();
 				using var command = connection.CreateCommand();
-				var parametersString = string.Join(", ", dataChunk[0].Keys.Select(key => $"${key}"));
-				command.CommandText = $"INSERT INTO \"{tableName}\" ({columns}) VALUES ({parametersString})";
 
-				var parameters = dataChunk[0].Keys.ToDictionary(
-					key => key,
-					key => new Microsoft.Data.Sqlite.SqliteParameter($"${key}", 0)
-				);
-				command.Parameters.AddRange(parameters.Values.ToArray());
-
-				foreach (var record in dataChunk)
+				// Insert in batches using multi-row VALUES statements to reduce per-row round trips.
+				// Generated parameter names are alphanumeric ($p0, $p1, ...) because SQLite parameter
+				// names are limited to alphanumeric tokens while column keys may contain other characters.
+				// Cap rows per batch so the statement stays below SQLite's parameter limit
+				// (SQLITE_MAX_VARIABLE_NUMBER = 32,766) for tables with many columns.
+				var rowsPerBatch = Math.Max(1, Math.Min(insertBatchSize, SqliteMaxVariableCount / keys.Length));
+				for (var batchStart = 0; batchStart < dataChunk.Count; batchStart += rowsPerBatch)
 				{
-					foreach (var key in record.Keys)
+					var batch = dataChunk.GetRange(batchStart, Math.Min(rowsPerBatch, dataChunk.Count - batchStart));
+
+					var valueTuples = new string[batch.Count];
+					var parameterIndex = 0;
+					for (var rowIndex = 0; rowIndex < batch.Count; rowIndex++)
 					{
-						var parameter = parameters[key];
-						if (parameter != null)
+						var placeholders = new string[keys.Length];
+						for (var keyIndex = 0; keyIndex < keys.Length; keyIndex++)
 						{
+							placeholders[keyIndex] = $"$p{parameterIndex++}";
+						}
+
+						valueTuples[rowIndex] = $"({string.Join(", ", placeholders)})";
+					}
+
+					command.Parameters.Clear();
+					command.CommandText = $"INSERT INTO \"{tableName}\" ({columns}) VALUES {string.Join(", ", valueTuples)}";
+
+					parameterIndex = 0;
+					foreach (var record in batch)
+					{
+						foreach (var key in keys)
+						{
+							var parameter = command.CreateParameter();
+							parameter.ParameterName = $"$p{parameterIndex++}";
 							object? parameterValue = ConvertValueForParameter(record[key]);
 							// Ensure we never pass null to NOT NULL columns - use empty string instead
 							parameter.Value = parameterValue ?? string.Empty;
+							command.Parameters.Add(parameter);
 						}
 					}
 
@@ -724,9 +791,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				}
 
 				await transaction.CommitAsync(cancellationToken);
-
-				stopwatch.Stop(); // Stop timing
-				Console.WriteLine($"InsertDataAsync executed in {stopwatch.ElapsedMilliseconds} ms");
 			}
 			catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 1)
 			{
@@ -746,12 +810,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		{
 			if (string.IsNullOrEmpty(jsonData))
 			{
-				Console.WriteLine("DeserializeData received empty or null JSON data.");
 				return [];
 			}
-
-			Console.WriteLine($"DeserializeData executing");
-			var stopwatch = System.Diagnostics.Stopwatch.StartNew(); // Start timing
 
 			if (string.IsNullOrWhiteSpace(jsonData))
 			{
@@ -782,9 +842,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 						)
 					)
 					.ToList();
-
-				stopwatch.Stop(); // Stop timing
-				Console.WriteLine($"DeserializeData executed in {stopwatch.ElapsedMilliseconds} ms");
 
 				return result;
 			}
@@ -891,11 +948,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				progress?.Report(($"Fetching latest data for table: {tableName}...", 40));
 
 				// Sync all data for this table
-				await foreach (var dataChunk in FetchDataAsync(grpcClient, tableName, cancellationToken))
-				{
-					progress?.Report(($"Inserting data into table: {tableName}...", 70));
-					await InsertDataAsync(databaseContext, tableName, dataChunk, cancellationToken);
-				}
+				await SyncChunksWithPrefetchAsync(
+					FetchDataAsync(grpcClient, tableName, cancellationToken),
+					async (dataChunk, ct) =>
+					{
+						progress?.Report(($"Inserting data into table: {tableName}...", 70));
+						await InsertDataAsync(databaseContext, tableName, dataChunk, ct);
+					},
+					cancellationToken);
 
 				progress?.Report(($"Finalizing sync for table: {tableName}...", 90));
 
