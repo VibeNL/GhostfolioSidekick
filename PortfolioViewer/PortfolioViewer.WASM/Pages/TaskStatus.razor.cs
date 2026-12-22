@@ -1,13 +1,21 @@
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Model.Tasks;
 using GhostfolioSidekick.PortfolioViewer.WASM.Clients;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 {
-	public partial class TaskStatus : ComponentBase
+	public partial class TaskStatus : ComponentBase, IDisposable
 	{
+		private ProgressRenderThrottler? _progressRenderThrottler;
+		private ProgressRenderThrottler progressRenderThrottler => _progressRenderThrottler ??= new(() => InvokeAsync(StateHasChanged));
+
+		public void Dispose()
+		{
+			_progressRenderThrottler?.Dispose();
+		}
 		[Inject] private IDbContextFactory<DatabaseContext> DbContextFactory { get; set; } = default!;
 		[Inject] private PortfolioClient PortfolioClient { get; set; } = default!;
 
@@ -86,7 +94,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				{
 					_refreshStatus = update.action;
 					_refreshProgress = update.progress;
-					StateHasChanged();
+					progressRenderThrottler.Report(); // Coalesced UI update (at most once per ~250 ms)
 				});
 
 				// Sync only the Tasks table
@@ -123,6 +131,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			finally
 			{
 				_isRefreshing = false;
+				await InvokeAsync(StateHasChanged); // Ensure the final state is always rendered
 			}
 		}
 

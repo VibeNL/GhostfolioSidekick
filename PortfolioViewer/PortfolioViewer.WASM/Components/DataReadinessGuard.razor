@@ -1,0 +1,127 @@
+@implements IDisposable
+@using GhostfolioSidekick.PortfolioViewer.WASM.Services
+@using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
+@inject SyncStateService SyncState
+@inject SyncOrchestrator SyncOrchestrator
+@inject IServerDataAvailabilityProbe ServerDataProbe
+@inject IJSRuntime JSRuntime
+
+@if (SyncState.IsSyncing)
+{
+	<div class="data-readiness-gate data-readiness-syncing d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
+		<div class="spinner-border text-primary mb-3" role="status">
+			<span class="visually-hidden">Syncing...</span>
+		</div>
+		<h5 class="text-muted">Syncing portfolio data…</h5>
+		<p class="text-muted mb-0">This page will update automatically once the sync finishes.</p>
+	</div>
+}
+else if (!SyncState.LocalDataReady && !LocalOnly && _serverReachable)
+{
+	@* Local sync has never run, but the server is reachable: render live server data behind a banner.
+	   The sticky IDataScopeSelector guarantees every service in this scope reads from the server, so
+	   no partial mix of local and server rows can render. *@
+	<div class="data-readiness-server-banner alert alert-warning d-flex align-items-center gap-2 py-2 px-3 mb-3" role="status">
+		<i class="bi bi-cloud-arrow-down" aria-hidden="true"></i>
+		<span>Showing server data — sync your portfolio to enable offline access.</span>
+	</div>
+	@ChildContent
+}
+else if (!SyncState.LocalDataReady)
+{
+	<div class="data-readiness-gate data-readiness-not-synced d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
+		<i class="bi bi-cloud-arrow-down display-4 text-muted mb-3" aria-hidden="true"></i>
+		<h5>Data not synced yet</h5>
+		<p class="text-muted mb-3">Your local portfolio database is empty or incomplete. Sync your data to see it here.</p>
+		<button type="button" class="btn btn-primary" @onclick="SyncNowAsync">
+			<i class="bi bi-arrow-repeat me-2" aria-hidden="true"></i>Sync now
+		</button>
+		<small class="text-muted mt-3">
+			<i class="bi bi-info-circle me-1" aria-hidden="true"></i>
+			You can also start or manage syncing from the <a href="/">Home page</a>.
+		</small>
+	</div>
+}
+else
+{
+	@ChildContent
+}
+
+@code {
+	[Parameter]
+	public RenderFragment? ChildContent { get; set; }
+
+	/// <summary>
+	/// True when the page mounted while data was unreliable (a sync was running or none had ever
+	/// completed). The page's own data load may then have captured a stale/partial snapshot; on
+	/// sync completion the app must reload so freshly synced data is rendered instead.
+	/// </summary>
+	private bool _mountedWhileUnreliable;
+
+	/// <summary>
+	/// True for pages whose primary content is read from the local SQLite database OUTSIDE the six
+	/// decorated data interfaces (raw IDbContextFactory queries, or a local-only primary section).
+	/// Those pages can never be served by the server fallback: the server probe is skipped entirely
+	/// and the not-synced error panel is shown until local data is ready — the banner must never
+	/// claim "showing server data" over local-only content.
+	/// </summary>
+	[Parameter]
+	public bool LocalOnly { get; set; }
+
+	/// <summary>
+	/// Whether the server's data surface answered the cheap health probe while local data was not ready.
+	/// Resolved before the first render so the gate never flickers between states.
+	/// </summary>
+	private bool _serverReachable;
+
+	protected override async Task OnInitializedAsync()
+	{
+		_mountedWhileUnreliable = SyncState.IsSyncing || !SyncState.LocalDataReady;
+		SyncState.OnChanged += OnSyncStateChanged;
+
+		if (!SyncState.LocalDataReady && !LocalOnly)
+		{
+			// Probe /api/data/health (cheap, no DB): reachable → render server data behind a banner;
+			// unreachable → keep the error panel with the Sync-now affordance.
+			_serverReachable = await ServerDataProbe.IsAvailableAsync();
+		}
+	}
+
+	private void OnSyncStateChanged()
+	{
+		if (_mountedWhileUnreliable && !SyncState.IsSyncing && SyncState.Phase == SyncPhase.Completed)
+		{
+			_mountedWhileUnreliable = false;
+
+			// Force a full app reload so every page re-reads the now-complete local database.
+			// Without this, a snapshot loaded during the in-flight sync would be rendered as soon
+			// as the gate opens.
+			_ = ReloadAfterSyncAsync();
+		}
+
+		_ = InvokeAsync(StateHasChanged);
+	}
+
+	private async Task ReloadAfterSyncAsync()
+	{
+		try
+		{
+			await JSRuntime.InvokeVoidAsync("forceBlazorReload");
+		}
+		catch
+		{
+			// Best effort: if the reload cannot run, the gate still shows the current state and
+			// navigating away and back refreshes the page.
+		}
+	}
+
+	private Task SyncNowAsync()
+	{
+		return SyncOrchestrator.StartSyncAsync();
+	}
+
+	public void Dispose()
+	{
+		SyncState.OnChanged -= OnSyncStateChanged;
+	}
+}

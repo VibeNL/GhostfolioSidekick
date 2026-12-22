@@ -34,7 +34,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task GetLastSyncTimeAsync_WhenValidStoredValue_ReturnsDateTime()
 		{
 			// Arrange
-			var expectedDate = DateTime.Now;
+			var expectedDate = DateTime.UtcNow;
 			var isoString = expectedDate.ToString("O");
 			_jsRuntimeMock.Setup(js => js.InvokeAsync<string?>(It.IsAny<string>(), It.IsAny<object?[]?>()))
 						 .ReturnsAsync(isoString);
@@ -65,7 +65,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task SetLastSyncTimeAsync_CallsLocalStorageSetItem()
 		{
 			// Arrange
-			var syncTime = DateTime.Now;
+			var syncTime = DateTime.UtcNow;
 
 			// Act
 			await _syncTrackingService.SetLastSyncTimeAsync(syncTime);
@@ -95,7 +95,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task HasEverSyncedAsync_WhenValidStoredValue_ReturnsTrue()
 		{
 			// Arrange
-			var isoString = DateTime.Now.ToString("O");
+			var isoString = DateTime.UtcNow.ToString("O");
 			_jsRuntimeMock.Setup(js => js.InvokeAsync<string?>(It.IsAny<string>(), It.IsAny<object?[]?>()))
 						 .ReturnsAsync(isoString);
 
@@ -124,7 +124,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task SetLastSyncTimeAsync_WhenJSRuntimeThrows_DoesNotThrow()
 		{
 			// Arrange
-			var syncTime = DateTime.Now;
+			var syncTime = DateTime.UtcNow;
 			// The InvokeVoidAsync extension delegates to the interface method InvokeAsync<object>, which is what Moq must target; BL0010 does not apply inside mock expressions.
 #pragma warning disable BL0010
 			_jsRuntimeMock.Setup(js => js.InvokeAsync<object>(It.IsAny<string>(), It.IsAny<object?[]?>()))

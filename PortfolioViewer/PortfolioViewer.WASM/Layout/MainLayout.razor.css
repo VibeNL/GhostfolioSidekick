@@ -57,6 +57,74 @@ main {
     }
 }
 
+/* Global sync indicator + not-synced banner (fixed, bottom-left — clear of the chat overlay at bottom-right) */
+.sync-status-indicator {
+    position: fixed;
+    bottom: 1.5rem;
+    left: 1.5rem;
+    z-index: 1040;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    max-width: min(22rem, calc(100vw - 3rem));
+    padding: 0.5rem 0.75rem;
+    background-color: #fff;
+    border: 1px solid #dee2e6;
+    border-radius: 0.5rem;
+    box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.15);
+    font-size: 0.85rem;
+}
+
+.sync-status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sync-status-progress {
+    height: 4px;
+    width: 100%;
+}
+
+.sync-status-success {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.sync-banner {
+    position: fixed;
+    bottom: 1.5rem;
+    left: 1.5rem;
+    z-index: 1040;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: min(26rem, calc(100vw - 3rem));
+    padding: 0.5rem 0.75rem;
+    background-color: #fff8e1;
+    border: 1px solid #ffe69c;
+    border-radius: 0.5rem;
+    box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.15);
+    font-size: 0.9rem;
+}
+
+.sync-banner-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+    .sync-status-indicator,
+    .sync-banner {
+        left: 0.75rem;
+        bottom: 0.75rem;
+        max-width: calc(100vw - 1.5rem);
+    }
+}
+
 /* Responsive adjustments for the new horizontal layout */
 @media (min-width: 641px) {
     .top-row {

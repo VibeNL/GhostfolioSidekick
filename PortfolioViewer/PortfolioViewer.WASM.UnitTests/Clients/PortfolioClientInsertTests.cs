@@ -1,0 +1,133 @@
+using GhostfolioSidekick.Database;
+using GhostfolioSidekick.Database.Repository;
+using GhostfolioSidekick.PortfolioViewer.WASM.Clients;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Moq;
+
+namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
+{
+	/// <summary>
+	/// Focused tests for the batched insert path in <see cref="PortfolioClient"/> using a real
+	/// in-memory SQLite database.
+	/// </summary>
+	public class PortfolioClientInsertTests : IDisposable
+	{
+		private readonly SqliteConnection _connection;
+		private readonly DbContextOptions<DatabaseContext> _contextOptions;
+
+		public PortfolioClientInsertTests()
+		{
+			// Create and open a connection. This creates the SQLite in-memory database, which will persist until the connection is closed.
+			_connection = new SqliteConnection("Filename=:memory:");
+			_connection.Open();
+
+			_contextOptions = new DbContextOptionsBuilder<DatabaseContext>()
+				.UseSqlite(_connection)
+				.Options;
+
+			using var context = new DatabaseContext(_contextOptions);
+			context.Database.ExecuteSqlRaw("CREATE TABLE BatchTest (Id TEXT NOT NULL, Value TEXT NOT NULL)");
+		}
+
+		private static PortfolioClient CreateClient(DatabaseContext context)
+		{
+			var dbContextFactory = new Mock<IDbContextFactory<DatabaseContext>>();
+			dbContextFactory.Setup(x => x.CreateDbContextAsync(It.IsAny<CancellationToken>()))
+				.ReturnsAsync(context);
+
+			return new PortfolioClient(
+				new HttpClient { BaseAddress = new Uri("https://test.example.com") },
+				new Mock<SqlitePersistence>(Mock.Of<Microsoft.JSInterop.IJSRuntime>()).Object,
+				new Mock<ICurrencyExchange>().Object,
+				dbContextFactory.Object,
+				new Mock<ISyncTrackingService>().Object,
+				new Mock<ILogger<PortfolioClient>>().Object);
+		}
+
+		[Fact]
+		public async Task InsertDataAsync_ShouldInsertAllRows_AcrossMultipleBatches()
+		{
+			// Arrange
+			await using var context = new DatabaseContext(_contextOptions);
+			using var client = CreateClient(context);
+			var rows = Enumerable.Range(0, 1200)
+				.Select(i => new Dictionary<string, object>
+				{
+					["Id"] = $"id-{i}",
+					["Value"] = $"value-{i}",
+				})
+				.ToList();
+
+			// Act
+			await client.InsertDataAsync(context, "BatchTest", rows, TestContext.Current.CancellationToken);
+
+			// Assert
+			var rowCount = await context.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS Value FROM BatchTest").FirstAsync(TestContext.Current.CancellationToken);
+			Assert.Equal(1200, rowCount);
+
+			var firstValue = await context.Database.SqlQueryRaw<string>("SELECT Value AS Value FROM BatchTest WHERE Id = 'id-0'").FirstAsync(TestContext.Current.CancellationToken);
+			var lastValue = await context.Database.SqlQueryRaw<string>("SELECT Value AS Value FROM BatchTest WHERE Id = 'id-1199'").FirstAsync(TestContext.Current.CancellationToken);
+			Assert.Equal("value-0", firstValue);
+			Assert.Equal("value-1199", lastValue);
+		}
+
+		[Fact]
+		public async Task InsertDataAsync_ShouldConvertNullValuesToEmptyStrings()
+		{
+			// Arrange
+			await using var context = new DatabaseContext(_contextOptions);
+			using var client = CreateClient(context);
+			var rows = new List<Dictionary<string, object>>
+			{
+				new() { ["Id"] = "id-1", ["Value"] = null! },
+			};
+
+			// Act
+			await client.InsertDataAsync(context, "BatchTest", rows, TestContext.Current.CancellationToken);
+
+			// Assert - null is stored as empty string (NOT NULL safety), not as NULL
+			var value = await context.Database.SqlQueryRaw<string>("SELECT Value AS Value FROM BatchTest WHERE Id = 'id-1'").FirstAsync(TestContext.Current.CancellationToken);
+			Assert.Equal(string.Empty, value);
+		}
+
+		[Fact]
+		public async Task InsertDataAsync_ShouldThrowInvalidOperationException_OnSchemaMismatch()
+		{
+			// Arrange
+			await using var context = new DatabaseContext(_contextOptions);
+			using var client = CreateClient(context);
+			var rows = new List<Dictionary<string, object>>
+			{
+				new() { ["Id"] = "id-1", ["MissingColumn"] = "x" },
+			};
+
+			// Act & Assert
+			await Assert.ThrowsAsync<InvalidOperationException>(
+				() => client.InsertDataAsync(context, "BatchTest", rows, TestContext.Current.CancellationToken));
+		}
+
+		[Fact]
+		public async Task InsertDataAsync_ShouldDoNothing_ForEmptyChunk()
+		{
+			// Arrange
+			await using var context = new DatabaseContext(_contextOptions);
+			using var client = CreateClient(context);
+
+			// Act
+			await client.InsertDataAsync(context, "BatchTest", [], TestContext.Current.CancellationToken);
+
+			// Assert
+			var rowCount = await context.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS Value FROM BatchTest").FirstAsync(TestContext.Current.CancellationToken);
+			Assert.Equal(0, rowCount);
+		}
+
+		public void Dispose()
+		{
+			_connection.Dispose();
+			GC.SuppressFinalize(this);
+		}
+	}
+}

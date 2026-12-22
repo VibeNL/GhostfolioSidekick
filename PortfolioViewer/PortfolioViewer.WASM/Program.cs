@@ -5,11 +5,13 @@ using GhostfolioSidekick.PortfolioViewer.WASM.AI;
 using GhostfolioSidekick.PortfolioViewer.WASM.AI.ServerInference;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.JSInterop;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM;
 
@@ -44,6 +46,14 @@ public class Program
 		// The server-inference client sends relative v1/* URIs and must share the default client's origin.
 		builder.Services.AddHttpClient(ServerInferenceChatClient.ClientName, client => client.BaseAddress = apiBaseAddress);
 
+		// Server-side data fallback: named client for the /api/data surface, same origin as the default client.
+		// The bearer token (localStorage "authToken", written by AuthenticationService) is attached via
+		// AddHttpMessageHandler — never ConfigurePrimaryHttpMessageHandler (a DelegatingHandler registered as
+		// the primary handler has a null InnerHandler and every request throws). Reuses the AI token handler:
+		// same key, same mechanism the token-protected /v1 endpoints use.
+		builder.Services.AddHttpClient(ServerDataClient.ClientName, client => client.BaseAddress = apiBaseAddress)
+			.AddHttpMessageHandler(sp => new AiServerBearerTokenHandler(sp.GetRequiredService<IJSRuntime>()));
+
 		// Configure custom authentication
 		builder.Services.AddAuthorizationCore();
 		builder.Services.AddScoped<ITokenValidationService, TokenValidationService>();
@@ -69,11 +79,19 @@ public class Program
 		// Register PortfolioClient for DI
 		builder.Services.AddScoped<Clients.PortfolioClient>();
 
-		// Register SyncTrackingService for DI
-		builder.Services.AddScoped<ISyncTrackingService, SyncTrackingService>();
+		// Seam so the singleton SyncOrchestrator can resolve the scoped PortfolioClient per sync run (and tests can mock it).
+		builder.Services.AddScoped<Clients.ISyncClient>(sp => sp.GetRequiredService<Clients.PortfolioClient>());
 
-		// Register WakeLockService for DI
-		builder.Services.AddScoped<IWakeLockService, WakeLockService>();
+		// Register SyncTrackingService for DI. Singleton: stateless JS-interop wrapper, and the
+		// singleton SyncOrchestrator/SyncStateService consume it (scoped would be a captive dependency).
+		builder.Services.AddSingleton<ISyncTrackingService, SyncTrackingService>();
+
+		// Register WakeLockService for DI (singleton for the same reason as ISyncTrackingService).
+		builder.Services.AddSingleton<IWakeLockService, WakeLockService>();
+
+		// Global sync state machine + orchestrator (singletons so every page/layout shares one sync state)
+		builder.Services.AddSingleton<SyncStateService>();
+		builder.Services.AddSingleton<SyncOrchestrator>();
 
 		// Register VersionService for DI
 		builder.Services.AddScoped<IVersionService, VersionService>();
@@ -88,23 +106,65 @@ public class Program
 		builder.Services.AddSingleton<IMemoryCache>(x => x.GetRequiredService<MemoryCache>());
 
 		builder.Services.AddSingleton<ICurrencyExchange, CurrencyExchange>();
-		builder.Services.AddScoped<IHoldingsDataService, HoldingsDataService>();
-		builder.Services.AddScoped<IAccountDataService, AccountDataService>();
-		builder.Services.AddScoped<ITransactionService, TransactionService>();
+
+		// Local (synced database) implementations stay registered as concrete types; the interface
+		// registrations below are scope-aware decorators that pick Local or Server ONCE per scope
+		// (IDataScopeSelector), so a single render never mixes local and server rows.
+		builder.Services.AddScoped<HoldingsDataService>();
+		builder.Services.AddScoped<AccountDataService>();
+		builder.Services.AddScoped<TransactionService>();
 		builder.Services.AddSingleton<ITaxReportCacheService, TaxReportCacheService>();
 
 		// Data Issues Service
-		builder.Services.AddScoped<IDataIssuesService, DataIssuesService>();
+		builder.Services.AddScoped<DataIssuesService>();
 		builder.Services.AddScoped<ICsvExportService, CsvExportService>();
 
 		// Holding Identifier Mapping Service
 		builder.Services.AddScoped<IHoldingIdentifierMappingService, HoldingIdentifierMappingService>();
 
 		// Register DividendsService for DI
-		builder.Services.AddScoped<IDividendsService, DividendsService>();
+		builder.Services.AddScoped<DividendsService>();
 
 		// Register PriceTargetsService for DI
-		builder.Services.AddScoped<IPriceTargetsService, PriceTargetsService>();
+		builder.Services.AddScoped<PriceTargetsService>();
+
+		// Server-side data fallback: sticky scope selector + health probe + HTTP server-data clients.
+		builder.Services.AddScoped<IDataScopeSelector, DataScopeSelector>();
+		builder.Services.AddScoped<IServerDataAvailabilityProbe, ServerDataAvailabilityProbe>();
+
+		builder.Services.AddScoped(sp => new ServerAccountDataService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName)));
+		builder.Services.AddScoped(sp => new ServerHoldingsDataService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName)));
+		builder.Services.AddScoped(sp => new ServerDividendsService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName)));
+		builder.Services.AddScoped(sp => new ServerTransactionService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName)));
+		builder.Services.AddScoped(sp => new ServerPriceTargetsService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName)));
+		builder.Services.AddScoped(sp => new ServerDataIssuesService(sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName)));
+
+		// Interface registrations = decorators: pages inject the interfaces and transparently get
+		// server-fallback data when local sync has not run (LocalDataReady ? Local : Server, decided once).
+		builder.Services.AddScoped<IAccountDataService>(sp => new AccountDataServiceFallback(
+			sp.GetRequiredService<IDataScopeSelector>(),
+			sp.GetRequiredService<AccountDataService>(),
+			sp.GetRequiredService<ServerAccountDataService>()));
+		builder.Services.AddScoped<IHoldingsDataService>(sp => new HoldingsDataServiceFallback(
+			sp.GetRequiredService<IDataScopeSelector>(),
+			sp.GetRequiredService<HoldingsDataService>(),
+			sp.GetRequiredService<ServerHoldingsDataService>()));
+		builder.Services.AddScoped<IDividendsService>(sp => new DividendsServiceFallback(
+			sp.GetRequiredService<IDataScopeSelector>(),
+			sp.GetRequiredService<DividendsService>(),
+			sp.GetRequiredService<ServerDividendsService>()));
+		builder.Services.AddScoped<ITransactionService>(sp => new TransactionServiceFallback(
+			sp.GetRequiredService<IDataScopeSelector>(),
+			sp.GetRequiredService<TransactionService>(),
+			sp.GetRequiredService<ServerTransactionService>()));
+		builder.Services.AddScoped<IPriceTargetsService>(sp => new PriceTargetsServiceFallback(
+			sp.GetRequiredService<IDataScopeSelector>(),
+			sp.GetRequiredService<PriceTargetsService>(),
+			sp.GetRequiredService<ServerPriceTargetsService>()));
+		builder.Services.AddScoped<IDataIssuesService>(sp => new DataIssuesServiceFallback(
+			sp.GetRequiredService<IDataScopeSelector>(),
+			sp.GetRequiredService<DataIssuesService>(),
+			sp.GetRequiredService<ServerDataIssuesService>()));
 
 		var app = builder.Build();
 
@@ -122,6 +182,17 @@ public class Program
 		catch (Exception)
 		{
 			// Ignore errors during preload - the service will fall back to defaults
+		}
+
+		// Initialize the global sync state from the persisted last-sync marker (best effort) so
+		// gated pages know whether local data is ready before the first render.
+		try
+		{
+			await app.Services.GetRequiredService<SyncStateService>().InitializeAsync();
+		}
+		catch (Exception)
+		{
+			// Ignore: LocalDataReady stays false and the user can sync from Home.
 		}
 
 		await app.RunAsync();
