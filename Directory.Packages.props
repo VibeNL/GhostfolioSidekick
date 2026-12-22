@@ -75,5 +75,9 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="YahooFinanceApiNext" Version="2.3.11" />
+    <!-- Transitive pin: GHSA-r5w3-c3gf-w53h (recursive node hashing stack exhaustion, vulnerable < 18.1.2);
+         pulled in via Aspire.Hosting 17.0.0 and KubernetesClient 19.0.2 (>= 16.3.0, satisfied by 18.1.2).
+         Applied as a direct PackageReference in AppHost/Tests (same pattern as the MessagePack pin). -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 </Project>
