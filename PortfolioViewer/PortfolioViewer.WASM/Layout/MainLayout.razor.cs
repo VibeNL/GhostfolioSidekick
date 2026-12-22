@@ -65,7 +65,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 					_lastSeenCompletion = completedAt.Value;
 					ShowSyncCompleted = true;
 					_completionFlashTimer?.Dispose();
-					_completionFlashTimer = new Timer(_ => _ = InvokeAsync(() =>
+					_completionFlashTimer = new Timer(state => _ = InvokeAsync(() =>
 					{
 						ShowSyncCompleted = false;
 						StateHasChanged();

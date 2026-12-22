@@ -10,7 +10,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 		private static readonly TimeSpan RenderInterval = TimeSpan.FromMilliseconds(250);
 
 		private readonly Func<Task> _invokeRenderAsync;
-		private readonly object _syncRoot = new();
+		private readonly Lock _syncRoot = new();
 		private Timer? _pendingRenderTimer;
 		private DateTime _lastRenderUtc = DateTime.MinValue;
 		private bool _disposed;

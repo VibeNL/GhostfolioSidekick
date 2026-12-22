@@ -56,7 +56,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public void Dispose_ShouldCancelPendingRender()
+		public async Task Dispose_ShouldCancelPendingRender()
 		{
 			// Arrange
 			var renderCount = 0;
@@ -72,7 +72,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			throttler.Dispose();
 
 			// Assert - the pending render never fires (wait longer than the throttle window)
-			Thread.Sleep(500);
+			await Task.Delay(500, TestContext.Current.CancellationToken);
 			Assert.Equal(1, Volatile.Read(ref renderCount));
 		}
 	}

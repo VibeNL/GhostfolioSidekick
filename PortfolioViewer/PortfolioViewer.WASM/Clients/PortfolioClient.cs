@@ -412,24 +412,34 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		{
 			await using var enumerator = chunks.GetAsyncEnumerator(cancellationToken);
 
-			// Fetch chunk N+1 while chunk N is being processed.
-			var pendingFetch = enumerator.MoveNextAsync().AsTask();
+			// Fetch chunk N+1 while chunk N is being processed. Each task instance is consumed exactly once:
+			// the fetch being awaited is never observed in the catch block, and the in-flight fetch is never
+			// awaited (avoids double ValueTask consumption, S5034).
+			var inFlightFetch = enumerator.MoveNextAsync().AsTask();
 
 			try
 			{
-				while (await pendingFetch.ConfigureAwait(false))
+				while (true)
 				{
+					var fetchToAwait = inFlightFetch;
+					inFlightFetch = Task.FromResult(false); // placeholder so the catch never re-consumes the awaited fetch
+
+					if (!await fetchToAwait.ConfigureAwait(false))
+					{
+						break;
+					}
+
 					var chunk = enumerator.Current;
-					pendingFetch = enumerator.MoveNextAsync().AsTask();
+					inFlightFetch = enumerator.MoveNextAsync().AsTask();
 					await processChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
 				}
 			}
 			catch
 			{
-				// Observe the pending fetch without awaiting it, so its exception doesn't surface
+				// Observe the in-flight fetch without awaiting it, so its exception doesn't surface
 				// as unobserved. Awaiting it here would block error propagation until the in-flight
 				// gRPC page has fully arrived. Disposing the enumerator below cancels the in-flight call.
-				_ = pendingFetch.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
+				_ = inFlightFetch.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
 
 				throw;
 			}
