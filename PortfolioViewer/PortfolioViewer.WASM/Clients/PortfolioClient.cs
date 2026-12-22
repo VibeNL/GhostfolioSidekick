@@ -415,7 +415,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			// Fetch chunk N+1 while chunk N is being processed. Each task instance is consumed exactly once:
 			// the fetch being awaited is never observed in the catch block, and the in-flight fetch is never
 			// awaited (avoids double ValueTask consumption, S5034).
-			var inFlightFetch = enumerator.MoveNextAsync().AsTask();
+			var inFlightFetch = FetchNextChunkAsync(enumerator);
 
 			try
 			{
@@ -430,7 +430,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 					}
 
 					var chunk = enumerator.Current;
-					inFlightFetch = enumerator.MoveNextAsync().AsTask();
+					inFlightFetch = FetchNextChunkAsync(enumerator);
 					await processChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
 				}
 			}
@@ -443,6 +443,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 				throw;
 			}
+		}
+
+		private static async Task<bool> FetchNextChunkAsync(IAsyncEnumerator<List<Dictionary<string, object>>> enumerator)
+		{
+			// Isolates the ValueTask consumption: the ValueTask from MoveNextAsync is awaited exactly once,
+			// inside this method (S5034). Calling this method still starts the fetch immediately (the async
+			// state machine runs synchronously up to the await), preserving the prefetch overlap.
+			return await enumerator.MoveNextAsync().ConfigureAwait(false);
 		}
 
 		private async IAsyncEnumerable<List<Dictionary<string, object>>> FetchDataSinceAsync(SyncService.SyncServiceClient grpcClient, string tableName, string sinceDateString, [EnumeratorCancellation] CancellationToken cancellationToken)
