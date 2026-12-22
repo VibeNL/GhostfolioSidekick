@@ -17,7 +17,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		ICurrencyExchange currencyExchange,
 		IDbContextFactory<DatabaseContext> dbContextFactory,
 		ISyncTrackingService syncTrackingService,
-		ILogger<PortfolioClient> logger) : IDisposable
+		ILogger<PortfolioClient> logger) : ISyncClient, IDisposable
 	{
 		private readonly string[] TablesToIgnore = ["sqlite_sequence", "__EFMigrationsHistory", "__EFMigrationsLock"];
 

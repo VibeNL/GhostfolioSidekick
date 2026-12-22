@@ -69,11 +69,19 @@ public class Program
 		// Register PortfolioClient for DI
 		builder.Services.AddScoped<Clients.PortfolioClient>();
 
-		// Register SyncTrackingService for DI
-		builder.Services.AddScoped<ISyncTrackingService, SyncTrackingService>();
+		// Seam so the singleton SyncOrchestrator can resolve the scoped PortfolioClient per sync run (and tests can mock it).
+		builder.Services.AddScoped<Clients.ISyncClient>(sp => sp.GetRequiredService<Clients.PortfolioClient>());
 
-		// Register WakeLockService for DI
-		builder.Services.AddScoped<IWakeLockService, WakeLockService>();
+		// Register SyncTrackingService for DI. Singleton: stateless JS-interop wrapper, and the
+		// singleton SyncOrchestrator/SyncStateService consume it (scoped would be a captive dependency).
+		builder.Services.AddSingleton<ISyncTrackingService, SyncTrackingService>();
+
+		// Register WakeLockService for DI (singleton for the same reason as ISyncTrackingService).
+		builder.Services.AddSingleton<IWakeLockService, WakeLockService>();
+
+		// Global sync state machine + orchestrator (singletons so every page/layout shares one sync state)
+		builder.Services.AddSingleton<SyncStateService>();
+		builder.Services.AddSingleton<SyncOrchestrator>();
 
 		// Register VersionService for DI
 		builder.Services.AddScoped<IVersionService, VersionService>();
@@ -122,6 +130,17 @@ public class Program
 		catch (Exception)
 		{
 			// Ignore errors during preload - the service will fall back to defaults
+		}
+
+		// Initialize the global sync state from the persisted last-sync marker (best effort) so
+		// gated pages know whether local data is ready before the first render.
+		try
+		{
+			await app.Services.GetRequiredService<SyncStateService>().InitializeAsync();
+		}
+		catch (Exception)
+		{
+			// Ignore: LocalDataReady stays false and the user can sync from Home.
 		}
 
 		await app.RunAsync();

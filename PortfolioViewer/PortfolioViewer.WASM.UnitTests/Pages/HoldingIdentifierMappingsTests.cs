@@ -12,6 +12,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Pages
 {
 	public class HoldingIdentifierMappingsTests : BunitContext
 	{
+		public HoldingIdentifierMappingsTests()
+		{
+			// Sync state marked ready so DataReadinessGuard renders the page content.
+			Services.AddSyncServicesWithReadyData();
+		}
 		[Fact]
 		public void HoldingIdentifierMappings_ShouldRenderLoadingState_Initially()
 		{

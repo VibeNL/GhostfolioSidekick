@@ -15,9 +15,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		[Inject] private IJSRuntime JSRuntime { get; set; } = default!;
 
-		[Inject] private ISyncTrackingService SyncTrackingService { get; set; } = default!;
+		[Inject] private SyncStateService SyncState { get; set; } = default!;
 
-		[Inject] private IWakeLockService WakeLockService { get; set; } = default!;
+		[Inject] private SyncOrchestrator SyncOrchestrator { get; set; } = default!;
 
 		[Inject] private IVersionService VersionService { get; set; } = default!;
 
@@ -33,11 +33,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 		private ProgressRenderThrottler? _progressRenderThrottler;
 		private ProgressRenderThrottler progressRenderThrottler => _progressRenderThrottler ??= new(() => InvokeAsync(StateHasChanged));
 
-		private string CurrentAction = "Idle";
-		private int Progress;
-		private bool IsSyncing;
-		private DateTime? LastSyncTime;
-		private bool IsWakeLockActive;
+		// Sync/sync-progress state is owned by the singleton SyncStateService (driven by SyncOrchestrator);
+		// delete-all-data progress stays page-local and is rendered through the throttler below.
+		private bool IsDeletingData;
+		private string DeleteCurrentAction = "Deleting all data...";
+		private int DeleteProgress;
+
+		private bool IsSyncing => SyncState.IsSyncing || IsDeletingData;
+		private string CurrentAction => IsDeletingData ? DeleteCurrentAction : SyncState.CurrentAction;
+		private int Progress => IsDeletingData ? DeleteProgress : SyncState.ProgressPercent;
+		private DateTime? LastSyncTime => SyncState.LastSyncCompletedAt;
+		private bool IsWakeLockActive => SyncState.ScreenWakeLockActive;
 
 		private string _statusMessage = string.Empty;
 		private bool _isError;
@@ -90,59 +96,19 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		private async Task StartSync(bool forceFullSync)
 		{
-			IsSyncing = true;
-			CurrentAction = forceFullSync ? "Starting full sync..." : "Starting sync...";
-			Progress = 0;
 			_statusMessage = string.Empty;
 
-			// Request wake lock to keep screen active during sync
-			var wakeLockRequested = await WakeLockService.RequestWakeLockAsync();
-			if (wakeLockRequested)
+			// The orchestrator owns the whole run: single-flight, wake lock, progress mapping into
+			// SyncStateService (throttled), last-sync persistence and final state transitions.
+			await SyncOrchestrator.StartSyncAsync(forceFullSync);
+
+			// Reload dashboard KPIs so the page reflects whatever data now exists locally.
+			await LoadDashboardDataAsync();
+
+			_isError = SyncState.Phase == SyncPhase.Failed;
+			if (_isError)
 			{
-				IsWakeLockActive = true;
-				StateHasChanged();
-			}
-
-			var progress = new Progress<(string action, int progress)>(update =>
-			{
-				CurrentAction = update.action;
-				Progress = update.progress;
-				progressRenderThrottler.Report(); // Coalesced UI update (at most once per ~250 ms)
-			});
-
-			try
-			{
-				// Currency conversion is now handled on the server side
-				await PortfolioClient.SyncPortfolio(progress, forceFullSync);
-
-				// Update the last sync time after successful completion
-				var now = DateTime.Now;
-				await SyncTrackingService.SetLastSyncTimeAsync(now);
-				LastSyncTime = now;
-
-				// Reload dashboard KPIs after sync
-				await LoadDashboardDataAsync();
-
-				_isError = false;
-			}
-			catch (Exception ex)
-			{
-				_statusMessage = $"Sync failed: {ex.Message}";
-				_isError = true;
-			}
-			finally
-			{
-				// Release wake lock when sync is complete
-				if (IsWakeLockActive)
-				{
-					await WakeLockService.ReleaseWakeLockAsync();
-					IsWakeLockActive = false;
-				}
-
-				IsSyncing = false;
-				CurrentAction = "Idle";
-				Progress = 0;
-				await InvokeAsync(StateHasChanged);
+				_statusMessage = $"Sync failed: {SyncState.LastError}";
 			}
 		}
 
@@ -166,15 +132,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				return;
 			}
 
-			IsSyncing = true;
-			CurrentAction = "Deleting all data...";
-			Progress = 0;
+			IsDeletingData = true;
+			DeleteCurrentAction = "Deleting all data...";
+			DeleteProgress = 0;
 			_statusMessage = string.Empty;
 
 			var progress = new Progress<(string action, int progress)>(update =>
 			{
-				CurrentAction = update.action;
-				Progress = update.progress;
+				DeleteCurrentAction = update.action;
+				DeleteProgress = update.progress;
 				progressRenderThrottler.Report(); // Coalesced UI update (at most once per ~250 ms)
 			});
 
@@ -182,8 +148,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			{
 				await PortfolioClient.DeleteAllData(progress);
 
-				// Clear the last sync time
-				LastSyncTime = null;
+				// Reset the global sync state (LocalDataReady=false, phase Idle) and clear the
+				// persisted last-sync marker through the orchestrator.
+				await SyncOrchestrator.NotifyDataDeletedAsync();
 
 				// Reload dashboard data to refresh the UI
 				await LoadDashboardDataAsync();
@@ -198,9 +165,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			}
 			finally
 			{
-				IsSyncing = false;
-				CurrentAction = "Idle";
-				Progress = 0;
+				IsDeletingData = false;
+				DeleteCurrentAction = "Idle";
+				DeleteProgress = 0;
 
 				// Flush the final state so the last progress update is never lost.
 				await InvokeAsync(StateHasChanged);
@@ -313,8 +280,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				// Ignore migration status errors (API may be unavailable)
 			}
 
-			// Load the last sync time when the component initializes
-			LastSyncTime = await SyncTrackingService.GetLastSyncTimeAsync();
+			// Last-sync state comes from the global SyncStateService (initialized from localStorage at startup).
+			SyncState.OnChanged += OnSyncStateChanged;
 
 			// Load dashboard KPI data
 			await LoadDashboardDataAsync();
@@ -371,8 +338,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			}
 		}
 
+		private void OnSyncStateChanged()
+		{
+			_ = InvokeAsync(StateHasChanged);
+		}
+
 		public void Dispose()
 		{
+			SyncState.OnChanged -= OnSyncStateChanged;
 			mermaidmodule?.DisposeAsync();
 			refreshTimer?.Dispose();
 			versionCheckTimer?.Dispose();

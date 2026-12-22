@@ -9,6 +9,8 @@
 
 <PageTitle>@(string.IsNullOrEmpty(Symbol) ? "Identifier Mappings" : $"{Symbol} - Identifier Mapping")</PageTitle>
 
+<DataReadinessGuard>
+
 <div class="container-fluid">
     @if (!string.IsNullOrEmpty(Symbol))
     {
@@ -538,3 +540,5 @@
         display: block;
     }
 </style>
+
+</DataReadinessGuard>

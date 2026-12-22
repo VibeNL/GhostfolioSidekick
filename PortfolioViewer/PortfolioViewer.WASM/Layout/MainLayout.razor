@@ -25,5 +25,36 @@
         </main>
 
         <ChatOverlay />
+
+        @if (SyncState.IsSyncing)
+        {
+            <div class="sync-status-indicator" role="status" aria-live="polite" title="Go to dashboard" @onclick="NavigateToHome">
+                <div class="d-flex align-items-center gap-2">
+                    <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true"></span>
+                    <span class="sync-status-text">Syncing @SyncState.ProgressPercent% — @(string.IsNullOrEmpty(SyncState.CurrentAction) ? "portfolio data" : SyncState.CurrentAction)</span>
+                </div>
+                <div class="progress sync-status-progress" role="progressbar" aria-valuenow="@SyncState.ProgressPercent" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar progress-bar-striped" style="width: @SyncState.ProgressPercent%;"></div>
+                </div>
+            </div>
+        }
+        else if (ShowSyncCompleted)
+        {
+            <div class="sync-status-indicator sync-status-success" role="status" title="Go to dashboard" @onclick="NavigateToHome">
+                <i class="bi bi-check-circle-fill text-success" aria-hidden="true"></i>
+                <span class="sync-status-text">Sync completed</span>
+            </div>
+        }
+
+        @if (!SyncState.LocalDataReady && !SyncState.IsSyncing && !SyncState.BannerDismissed)
+        {
+            <div class="sync-banner" role="alert">
+                <span class="sync-banner-text"><i class="bi bi-exclamation-circle me-2" aria-hidden="true"></i>Portfolio data not synced yet</span>
+                <button type="button" class="btn btn-sm btn-primary flex-shrink-0" @onclick="SyncNowAsync">
+                    <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Sync now
+                </button>
+                <button type="button" class="btn-close flex-shrink-0" aria-label="Dismiss" @onclick="DismissBanner"></button>
+            </div>
+        }
     </div>
 </CascadingValue>

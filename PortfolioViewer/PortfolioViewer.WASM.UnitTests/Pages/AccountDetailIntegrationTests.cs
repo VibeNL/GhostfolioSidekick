@@ -8,6 +8,7 @@ using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Models;
 using GhostfolioSidekick.PortfolioViewer.WASM.Pages;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using GhostfolioSidekick.PortfolioViewer.WASM.UnitTests;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -52,6 +53,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Pages
 			// Add the missing ITestContextService
 			this.Services.AddSingleton<ITestContextService>(new TestContextService { IsTest = true });
 			this.Services.AddSingleton<IPrivacyModeService, PrivacyModeService>();
+
+			// Sync state marked ready so DataReadinessGuard renders the page content.
+			this.Services.AddSyncServicesWithReadyData();
 		}
 
 		[Fact]

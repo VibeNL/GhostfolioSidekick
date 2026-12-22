@@ -93,12 +93,18 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 		public void Dispose()
 		{
+			Timer? timer;
 			lock (_syncRoot)
 			{
 				_disposed = true;
-				_pendingRenderTimer?.Dispose();
+				timer = _pendingRenderTimer;
 				_pendingRenderTimer = null;
 			}
+
+			// Dispose the timer OUTSIDE the lock: Timer.Dispose waits for any in-flight callback,
+			// and that callback acquires _syncRoot — holding the lock while waiting would deadlock
+			// (the callback's _disposed check guarantees no render fires afterwards).
+			timer?.Dispose();
 		}
 	}
 }
