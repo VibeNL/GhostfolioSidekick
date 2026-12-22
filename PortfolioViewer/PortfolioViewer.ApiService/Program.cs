@@ -2,8 +2,11 @@ using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
 using GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
+using GhostfolioSidekick.PortfolioViewer.ApiService.Auth;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using GhostfolioSidekick.PortfolioViewer.ServiceDefaults;
+using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
@@ -83,12 +86,45 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.UseSqlite(connectionString);
 			}, ServiceLifetime.Scoped);
 
-			// Add currency exchange services for server-side conversion
-			builder.Services.AddSingleton<MemoryCache>();
-			builder.Services.AddSingleton<IMemoryCache>(x => x.GetRequiredService<MemoryCache>());
+			// Server data surface: reuse the WASM.Data services against the server's SQLite DB (the same DB
+			// SyncGrpcService syncs from). IServerConfigurationService MUST be registered before any data
+			// service resolves — the services read PrimaryCurrency at compute time, so a missing/wrong
+			// registration would produce values in the wrong currency.
+			builder.Services.AddSingleton<IServerConfigurationService, ServerConfigurationService>();
+			builder.Services.AddSingleton<ITaxReportCacheService, TaxReportCacheService>();
+
+			// Mandatory server-side caching for multi-user deployments: many concurrent unsynced clients would
+			// otherwise each trigger the heavy EF computations (value history is O(accounts × days), tax report
+			// is years × accounts). Short-TTL decorators around the two expensive services; IMemoryCache is a
+			// singleton, the decorators are scoped — no captive-dependency issue.
+			builder.Services.AddScoped<AccountDataService>();
+			builder.Services.AddScoped<IAccountDataService>(serviceProvider =>
+				new CachingAccountDataService(serviceProvider.GetRequiredService<AccountDataService>(), serviceProvider.GetRequiredService<IMemoryCache>()));
+			builder.Services.AddScoped<HoldingsDataService>();
+			builder.Services.AddScoped<IHoldingsDataService>(serviceProvider =>
+				new CachingHoldingsDataService(serviceProvider.GetRequiredService<HoldingsDataService>(), serviceProvider.GetRequiredService<IMemoryCache>()));
+			builder.Services.AddScoped<IDividendsService, DividendsService>();
+			builder.Services.AddScoped<ITransactionService, TransactionService>();
+			builder.Services.AddScoped<IPriceTargetsService, PriceTargetsService>();
+			builder.Services.AddScoped<IDataIssuesService, DataIssuesService>();
+
+			// IMemoryCache backs the caching decorators registered above (Caching{Account,Holdings}DataService).
+			// AddMemoryCache() is the standard registration: it wires MemoryCache's required
+			// IOptions<MemoryCacheOptions>/ILoggerFactory dependencies (MemoryCache has no parameterless
+			// constructor, so a bare AddSingleton<MemoryCache>() cannot be constructed by DI).
+			builder.Services.AddMemoryCache();
 
 			// Register currency services as scoped to avoid singleton dependency issues
 			builder.Services.AddScoped<ICurrencyExchange, CurrencyExchange>();
+
+			// Response compression: the server data surface (/api/data/*) serves large daily/time-series
+			// payloads to mobile clients over cellular — uncompressed they are a regression risk.
+			builder.Services.AddResponseCompression(options =>
+			{
+				options.EnableForHttps = true;
+				options.Providers.Add<BrotliCompressionProvider>();
+				options.Providers.Add<GzipCompressionProvider>();
+			});
 
 			builder.Services.AddControllers(options =>
 			{
@@ -129,10 +165,33 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Configure the HTTP request pipeline.
 			app.UseExceptionHandler();
 
+			// Compress only the server data API (/api/data/*). The UseWhen branch leaves the rest of the
+			// pipeline untouched, so the SPA fallback ordering at the end is unaffected.
+			app.UseWhen(
+				context => context.Request.Path.StartsWithSegments("/api/data", StringComparison.OrdinalIgnoreCase),
+				branch => branch.UseResponseCompression());
+
 			// Use HTTPS redirection if needed
 			app.UseRouting();
 			// Enable gRPC-Web for browser compatibility
 			app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
+
+			// Server data surface guard: UNCONDITIONAL (independent of whether AI inference is enabled) and
+			// ordered before the controllers/static files/fallback, so an unauthenticated /api/data/* request
+			// can never fall through to UseStaticFiles/MapFallbackToFile (which would return index.html + 200).
+			// Deliberately NOT AiServerAuth: its /v1 predicate + the AI-disabled 503 branch would wrongly
+			// reject /api/data when inference is unconfigured.
+			var dataApiSettings = app.Services.GetRequiredService<IApplicationSettings>();
+			app.Use(async (context, next) =>
+			{
+				if (DataApiAuth.Protects(context.Request) && !DataApiAuth.IsAuthorized(context.Request, dataApiSettings.GhostfolioAccessToken))
+				{
+					context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+					return;
+				}
+
+				await next();
+			});
 
 			if (app.Environment.IsDevelopment())
 			{
