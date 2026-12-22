@@ -78,12 +78,18 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				var configHelper = serviceProvider.GetRequiredService<IConfigurationHelper>();
 				var connectionString = "Data Source=" + configHelper.GetConnectionStringBackup();
 				options.UseSqlite(connectionString);
+
+				// The shared WASM.Data services rely on lazy-loaded navigations (e.g. Holding.SymbolProfiles
+				// inside GetHoldingsInternallyAsync); without proxies those navigations stay empty and the
+				// data surface would silently return empty results. Mirrors the WASM app's registration.
+				options.UseLazyLoadingProxies();
 			});
 			builder.Services.AddDbContextFactory<DatabaseContext>((serviceProvider, options) =>
 			{
 				var configHelper = serviceProvider.GetRequiredService<IConfigurationHelper>();
 				var connectionString = "Data Source=" + configHelper.GetConnectionStringBackup();
 				options.UseSqlite(connectionString);
+				options.UseLazyLoadingProxies();
 			}, ServiceLifetime.Scoped);
 
 			// Server data surface: reuse the WASM.Data services against the server's SQLite DB (the same DB

@@ -109,16 +109,22 @@ namespace PortfolioViewer.WASM.UITests
 
 																// Register file-based SQLite database for testing
 																// Important: Share the same connection across all DbContext instances
-																// to ensure the database persists
+																// to ensure the database persists.
+																// Lazy-loading proxies must be enabled to mirror the ApiService
+																// production registration (shared WASM.Data services rely on them).
 																var connectionString = $"Data Source={_dbPath}";
 																_ = services.AddDbContext<DatabaseContext>(options =>
-																	_ = options.UseSqlite(connectionString),
-																	ServiceLifetime.Scoped);
+																{
+																	_ = options.UseSqlite(connectionString);
+																	options.UseLazyLoadingProxies();
+																}, ServiceLifetime.Scoped);
 
 																// Also register DbContextFactory with the same connection
 																_ = services.AddDbContextFactory<DatabaseContext>(options =>
-																	_ = options.UseSqlite(connectionString),
-																	ServiceLifetime.Scoped);
+																{
+																	_ = options.UseSqlite(connectionString);
+																	options.UseLazyLoadingProxies();
+																}, ServiceLifetime.Scoped);
 															}));
 
 
