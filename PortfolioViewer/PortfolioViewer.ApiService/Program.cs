@@ -113,6 +113,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// IOptions<MemoryCacheOptions>/ILoggerFactory dependencies (MemoryCache has no parameterless
 			// constructor, so a bare AddSingleton<MemoryCache>() cannot be constructed by DI).
 			builder.Services.AddMemoryCache();
+			// CurrencyExchange requires the CONCRETE MemoryCache type (its ClearCache enumerates
+			// MemoryCache.Keys, which IMemoryCache does not expose); AddMemoryCache() registers only the
+			// IMemoryCache interface, so expose the same singleton instance under the concrete type as well.
+			builder.Services.AddSingleton(sp => (MemoryCache)sp.GetRequiredService<IMemoryCache>());
 
 			// Register currency services as scoped to avoid singleton dependency issues
 			builder.Services.AddScoped<ICurrencyExchange, CurrencyExchange>();
