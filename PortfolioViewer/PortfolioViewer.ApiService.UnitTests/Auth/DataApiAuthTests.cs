@@ -58,7 +58,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Auth
 			builder.Services.AddSingleton(Mock.Of<ITransactionService>());
 			builder.Services.AddSingleton(Mock.Of<IPriceTargetsService>());
 			builder.Services.AddSingleton(Mock.Of<IDataIssuesService>());
-			builder.Services.AddControllers().AddApplicationPart(typeof(DataController).Assembly);
+			builder.Services.AddControllers().AddApplicationPart(typeof(HealthController).Assembly);
 
 			_app = builder.Build();
 

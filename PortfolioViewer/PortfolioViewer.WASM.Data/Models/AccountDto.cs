@@ -6,7 +6,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Data.Models
 	/// Trimmed, wire-safe projection of the EF entity <see cref="Account"/>. The EF entity carries virtual
 	/// navigation properties (Balance, Platform, Activities) that must never be serialized over the wire;
 	/// the WASM pages (Accounts, AccountDetail, AccountYearSummary) only need the fields below.
-	/// The server maps Account → AccountDto in DataController; the WASM client maps AccountDto back to Account.
+	/// The server maps Account → AccountDto in AccountsController; the WASM client maps AccountDto back to Account.
 	/// </summary>
 	public class AccountDto
 	{
