@@ -10,6 +10,7 @@ using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using Microsoft.EntityFrameworkCore;
 using Moq;
 using Moq.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace PortfolioViewer.WASM.Data.UnitTests.Services
@@ -27,7 +28,7 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 			_ = dbFactory.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>()))
 				.ReturnsAsync(_mockDatabaseContext.Object);
 
-			_dataIssuesService = new DataIssuesService(dbFactory.Object);
+			_dataIssuesService = new DataIssuesService(dbFactory.Object, new Mock<ILogger<DataIssuesService>>().Object);
 		}
 
 		#region GetActivitiesWithoutHoldingsAsync Tests
@@ -310,7 +311,10 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 			_ = result.Should().NotBeNull();
 			_ = result.Should().HaveCount(1);
 			_ = result[0].IssueType.Should().Be("System Error");
-			_ = result[0].Description.Should().StartWith("Failed to analyze data issues:");
+			_ = result[0].Description.Should().Be("Failed to analyze data issues. See server logs for technical details.");
+			// The wire payload must not disclose exception details (S6776): neither the message nor a stack trace.
+			_ = result[0].Description.Should().NotContain("Database connection failed");
+			_ = result[0].ActivityDescription.Should().Be("See application logs for technical details.");
 			_ = result[0].Severity.Should().Be("Error");
 			_ = result[0].AccountName.Should().Be("System");
 			_ = result[0].ActivityType.Should().Be("Error");

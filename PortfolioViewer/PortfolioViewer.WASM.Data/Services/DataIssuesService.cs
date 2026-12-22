@@ -3,10 +3,13 @@ using GhostfolioSidekick.Model.Activities;
 using GhostfolioSidekick.Model.Activities.Types;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.Data.Services
 {
-	public class DataIssuesService(IDbContextFactory<DatabaseContext> databaseContextFactory) : IDataIssuesService
+	public class DataIssuesService(
+		IDbContextFactory<DatabaseContext> databaseContextFactory,
+		ILogger<DataIssuesService> logger) : IDataIssuesService
 	{
 		private const string Error = "Error";
 		private const string Warning = "Warning";
@@ -55,18 +58,21 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Data.Services
 			}
 			catch (Exception ex)
 			{
-				// Log the exception and return empty list with error information
+				// Log the exception server/client-side and return a single error issue WITHOUT the
+				// stack trace: this result is serialized into HTTP responses, and leaking
+				// exception details (ex.ToString) would disclose internal structure.
+				logger.LogError(ex, "Failed to analyze data issues");
 				return
 				[
 					new DataIssueDisplayModel
 					{
 						IssueType = "System Error",
-						Description = $"Failed to analyze data issues: {ex.Message}",
+						Description = "Failed to analyze data issues. See server logs for technical details.",
 						Date = DateTime.Now,
 						AccountName = "System",
 						ActivityType = Error,
 						TransactionId = "ERROR",
-						ActivityDescription = ex.ToString(),
+						ActivityDescription = "See application logs for technical details.",
 						Severity = Error
 					}
 				];
