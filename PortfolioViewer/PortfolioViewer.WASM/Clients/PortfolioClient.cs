@@ -771,7 +771,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 					}
 
 					command.Parameters.Clear();
-					command.CommandText = $"INSERT INTO \"{tableName}\" ({columns}) VALUES {string.Join(", ", valueTuples)}";
+					// NOSONAR: only structural identifiers (table/column names from the trusted server sync stream) are interpolated;
+					// every value is fully parameterized ($p0, $p1, ...) — no user-controlled data reaches the SQL text.
+					command.CommandText = $"INSERT INTO \"{tableName}\" ({columns}) VALUES {string.Join(", ", valueTuples)}"; // NOSONAR
 
 					parameterIndex = 0;
 					foreach (var record in batch)
