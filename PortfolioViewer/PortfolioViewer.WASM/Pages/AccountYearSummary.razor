@@ -89,7 +89,10 @@
                 .OrderByDescending(d => d.Amount.Amount)
                 .ToList();
 
-            // Map canonical symbol for each asset name (using first symbol found)
+            // Map canonical symbol for each asset name (using first symbol found).
+            // Identifier mappings are local-only (no server route): in server mode this list is empty
+            // and the dividend rows fall back to their raw names — optional labelling, not primary
+            // content, so the data degrades gracefully and the page stays out of LocalOnly gating.
             var allMappings = await HoldingIdentifierMappingService.GetAllHoldingIdentifierMappingsAsync();
             CanonicalSymbolByName = allMappings
                 .GroupBy(m => m.Name)

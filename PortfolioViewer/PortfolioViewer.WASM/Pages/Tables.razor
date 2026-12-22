@@ -5,7 +5,9 @@
 
 <PageTitle>Table Viewer</PageTitle>
 
-<DataReadinessGuard>
+@* Local-only: the table viewer queries the local SQLite database directly (raw IDbContextFactory),
+   outside the decorated data services — the server fallback cannot serve this page. *@
+<DataReadinessGuard LocalOnly="true">
 
 <h1>Table Viewer</h1>
 

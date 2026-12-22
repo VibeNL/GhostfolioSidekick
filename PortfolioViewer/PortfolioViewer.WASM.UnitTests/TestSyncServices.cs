@@ -1,4 +1,5 @@
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -23,6 +24,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 			syncState.InitializeAsync().GetAwaiter().GetResult();
 
 			services.AddSingleton(syncState);
+
+			// DataReadinessGuard injects the availability probe unconditionally; with ready local data
+			// it is never invoked, so an unreachable default is harmless.
+			services.AddSingleton(Mock.Of<IServerDataAvailabilityProbe>());
+
 			services.AddSingleton(_ => new SyncOrchestrator(
 				syncState,
 				Mock.Of<IWakeLockService>(),

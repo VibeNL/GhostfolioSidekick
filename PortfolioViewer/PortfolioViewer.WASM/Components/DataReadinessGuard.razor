@@ -1,7 +1,9 @@
 @implements IDisposable
 @using GhostfolioSidekick.PortfolioViewer.WASM.Services
+@using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 @inject SyncStateService SyncState
 @inject SyncOrchestrator SyncOrchestrator
+@inject IServerDataAvailabilityProbe ServerDataProbe
 @inject IJSRuntime JSRuntime
 
 @if (SyncState.IsSyncing)
@@ -13,6 +15,17 @@
 		<h5 class="text-muted">Syncing portfolio data…</h5>
 		<p class="text-muted mb-0">This page will update automatically once the sync finishes.</p>
 	</div>
+}
+else if (!SyncState.LocalDataReady && !LocalOnly && _serverReachable)
+{
+	@* Local sync has never run, but the server is reachable: render live server data behind a banner.
+	   The sticky IDataScopeSelector guarantees every service in this scope reads from the server, so
+	   no partial mix of local and server rows can render. *@
+	<div class="data-readiness-server-banner alert alert-warning d-flex align-items-center gap-2 py-2 px-3 mb-3" role="status">
+		<i class="bi bi-cloud-arrow-down" aria-hidden="true"></i>
+		<span>Showing server data — sync your portfolio to enable offline access.</span>
+	</div>
+	@ChildContent
 }
 else if (!SyncState.LocalDataReady)
 {
@@ -45,10 +58,33 @@ else
 	/// </summary>
 	private bool _mountedWhileUnreliable;
 
-	protected override void OnInitialized()
+	/// <summary>
+	/// True for pages whose primary content is read from the local SQLite database OUTSIDE the six
+	/// decorated data interfaces (raw IDbContextFactory queries, or a local-only primary section).
+	/// Those pages can never be served by the server fallback: the server probe is skipped entirely
+	/// and the not-synced error panel is shown until local data is ready — the banner must never
+	/// claim "showing server data" over local-only content.
+	/// </summary>
+	[Parameter]
+	public bool LocalOnly { get; set; }
+
+	/// <summary>
+	/// Whether the server's data surface answered the cheap health probe while local data was not ready.
+	/// Resolved before the first render so the gate never flickers between states.
+	/// </summary>
+	private bool _serverReachable;
+
+	protected override async Task OnInitializedAsync()
 	{
 		_mountedWhileUnreliable = SyncState.IsSyncing || !SyncState.LocalDataReady;
 		SyncState.OnChanged += OnSyncStateChanged;
+
+		if (!SyncState.LocalDataReady && !LocalOnly)
+		{
+			// Probe /api/data/health (cheap, no DB): reachable → render server data behind a banner;
+			// unreachable → keep the error panel with the Sync-now affordance.
+			_serverReachable = await ServerDataProbe.IsAvailableAsync();
+		}
 	}
 
 	private void OnSyncStateChanged()

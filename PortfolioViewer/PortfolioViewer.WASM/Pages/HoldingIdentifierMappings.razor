@@ -9,7 +9,10 @@
 
 <PageTitle>@(string.IsNullOrEmpty(Symbol) ? "Identifier Mappings" : $"{Symbol} - Identifier Mapping")</PageTitle>
 
-<DataReadinessGuard>
+@* Local-only: the primary content (identifier mappings) comes from the local-only
+   IHoldingIdentifierMappingService (no server route), while the related transactions use the
+   decorated ITransactionService — in server mode that would mix sources. Gate on local readiness. *@
+<DataReadinessGuard LocalOnly="true">
 
 <div class="container-fluid">
     @if (!string.IsNullOrEmpty(Symbol))
