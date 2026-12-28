@@ -16,6 +16,18 @@
 			Assert.Equal(expectedFullname, result, true);
 		}
 
+		[Theory]
+		[InlineData("XNO", "Nano")]
+		[InlineData("NANO", "Nano")]
+		public void GetFullname_Nano_CurrentAndOldTicker_ReturnNano(string symbol, string expectedFullname)
+		{
+			// Act
+			string result = CryptoMapper.Instance.GetFullname(symbol);
+
+			// Assert
+			Assert.Equal(expectedFullname, result, true);
+		}
+
 		[Fact]
 		public void GetFullname_NonexistentSymbol_ReturnsOriginalSymbol()
 		{
