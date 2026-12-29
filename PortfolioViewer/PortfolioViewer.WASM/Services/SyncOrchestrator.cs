@@ -36,6 +36,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 				try
 				{
+					// A sync run rewrites the local database (a full sync clears the tables before
+					// inserting replacement chunks; a partial sync deletes rows since the last sync).
+					// Invalidate readiness BEFORE those destructive writes so a failure midway cannot
+					// leave the readiness guards advertising an empty or partial database. The
+					// persisted marker is kept for the run's partial-sync decision and re-established
+					// on success; it is removed on failure (see the catch block).
+					syncStateService.BeginDestructiveSync();
+
 					var wakeLockRequested = await wakeLockService.RequestWakeLockAsync();
 					syncStateService.SetWakeLockActive(wakeLockRequested);
 
@@ -48,14 +56,29 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 					// UTC: consumers compute elapsed time against DateTime.UtcNow (Home's "X ago" labels
 					// and the Quick-Sync threshold). SyncTrackingService normalizes the persisted marker
-					// back to UTC on read, so the in-session and post-reload paths agree.
+					// back to UTC on read, so the in-session and post-reload paths agree. The marker is
+					// re-persisted BEFORE Complete() flips readiness back on, so the guards only
+					// advertise local data once it has been durably persisted.
 					var completedAt = DateTime.UtcNow;
 					await syncTrackingService.SetLastSyncTimeAsync(completedAt);
 					syncStateService.Complete(completedAt);
 				}
 				catch (Exception ex)
 				{
-					logger.LogError(ex, "Portfolio sync failed: {Message}", ex.Message);
+					logger.LogError(ex, "Portfolio sync failed");
+
+					// The local database may be empty or partially repopulated: remove the persisted
+					// last-sync marker so a restart cannot advertise readiness either. Best effort —
+					// Fail() must run even when the marker cannot be cleared.
+					try
+					{
+						await syncTrackingService.ClearSyncTimeAsync();
+					}
+					catch (Exception clearEx)
+					{
+						logger.LogWarning(clearEx, "Failed to clear the last-sync marker after a failed sync.");
+					}
+
 					syncStateService.Fail(ex.Message);
 				}
 				finally

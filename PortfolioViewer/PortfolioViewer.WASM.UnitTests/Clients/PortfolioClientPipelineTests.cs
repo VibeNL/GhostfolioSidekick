@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using GhostfolioSidekick.PortfolioViewer.WASM.Clients;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
@@ -50,7 +51,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 		}
 
 		[Fact]
-		public async Task SyncChunks_ProcessFailure_PropagatesAndDisposesWithoutAwaitingPendingFetch()
+		public async Task SyncChunks_ProcessFailure_CancelsPendingFetchBeforeDisposing()
 		{
 			var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 			var source = new ControllableChunkSource([Chunk("a"), Chunk("b"), Chunk("c")])
@@ -74,28 +75,92 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 				},
 				TestContext.Current.CancellationToken);
 
-			// The failure must propagate without waiting for the gated (pending) fetch to complete.
-			await Assert.ThrowsAsync<InvalidOperationException>(() => pipelineTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+			// GetAsyncEnumerator already ran synchronously, so the enumerator token is captured:
+			// the pipeline cancels it on failure, which must release the gated (pending) fetch.
+			source.EnumeratorToken.Register(() => gate.TrySetCanceled());
+
+			// The ORIGINAL error must propagate (not a dispose/pending-move failure), after the pending
+			// fetch was cancelled and awaited, so disposal happens with no move in flight.
+			var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+				() => pipelineTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+			Assert.Equal("boom", ex.Message);
 			Assert.Equal(2, callCount);
 			Assert.Equal(1, source.DisposeCount);
-
-			// Faulting the pending fetch afterwards must not hang and must stay observed.
-			gate.SetException(new OperationCanceledException());
-			await Task.Delay(50, TestContext.Current.CancellationToken);
+			Assert.True(gate.Task.IsCanceled, "the pending fetch must be cancelled, not left running");
 		}
 
 		[Fact]
-		public async Task SyncChunks_PassesCancellationTokenToEnumerator()
+		public async Task SyncChunks_ProcessFailure_RealIterator_OriginalErrorPropagates_NotDisposeFailure()
+		{
+			// Regression: disposing a real async iterator while a MoveNextAsync is pending throws
+			// NotSupportedException, masking the original insertion error. The pipeline must cancel the
+			// fetch and await the pending move BEFORE disposing.
+			var cancellationObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var chunks = new List<List<Dictionary<string, object>>>{ Chunk("a"), Chunk("b") };
+
+			var pipelineTask = PortfolioClient.SyncChunksWithPrefetchAsync(
+				BlockingChunkIterator(chunks, cancellationObserved, TestContext.Current.CancellationToken),
+				(chunk, _) =>
+				{
+					if ((string)chunk[0]["Id"] == "b")
+					{
+						throw new InvalidOperationException("boom");
+					}
+
+					return Task.CompletedTask;
+				},
+				TestContext.Current.CancellationToken);
+
+			var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+				() => pipelineTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+			Assert.Equal("boom", ex.Message);
+			Assert.True(
+				cancellationObserved.Task.IsCompleted,
+				"the pending fetch must observe the cancellation before the iterator is disposed");
+		}
+
+		[Fact]
+		public async Task SyncChunks_LinksCallerTokenToEnumeratorToken()
 		{
 			using var cts = new CancellationTokenSource();
 			var source = new ControllableChunkSource([Chunk("a")]);
+			var enumeratorTokenCancelledDuringRun = false;
 
 			await PortfolioClient.SyncChunksWithPrefetchAsync(
 				source,
-				(_, _) => Task.CompletedTask,
+				(_, _) =>
+				{
+					cts.Cancel();
+					enumeratorTokenCancelledDuringRun = source.EnumeratorToken.IsCancellationRequested;
+					return Task.CompletedTask;
+				},
 				cts.Token);
 
-			Assert.Equal(cts.Token, source.EnumeratorToken);
+			Assert.True(
+				enumeratorTokenCancelledDuringRun,
+				"the enumerator token must be linked to the caller token so cancellation flows into the fetch");
+		}
+
+		private static async IAsyncEnumerable<List<Dictionary<string, object>>> BlockingChunkIterator(
+			List<List<Dictionary<string, object>>> chunks,
+			TaskCompletionSource<bool> cancellationObserved,
+			[EnumeratorCancellation] CancellationToken cancellationToken)
+		{
+			foreach (var chunk in chunks)
+			{
+				yield return chunk;
+			}
+
+			// The final MoveNext blocks like an in-flight gRPC page until it is cancelled.
+			try
+			{
+				await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+			}
+			catch (OperationCanceledException)
+			{
+				cancellationObserved.SetResult(true);
+				throw;
+			}
 		}
 
 		private sealed class ControllableChunkSource : IAsyncEnumerable<List<Dictionary<string, object>>>

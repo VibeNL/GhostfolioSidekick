@@ -7,17 +7,19 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
+using Microsoft.JSInterop.Infrastructure;
 using Moq;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 {
 	/// <summary>
 	/// Tests for the DataReadinessGuard: it must suppress child content until local data is
-	/// ready, force a full app reload when a page mounted during an unreliable state
-	/// (syncing or never synced) observes a completed sync — otherwise a stale/partial snapshot
-	/// loaded during the sync would be rendered as soon as the gate opens — and use the server
-	/// health probe to decide between "render server data behind a banner" and "error panel"
-	/// while local data is not ready.
+	/// ready, keep it suppressed through the post-transition app reload (a page mounted during an
+	/// unreliable state may have captured a stale/partial snapshot that must never render), force a
+	/// full app reload on LocalDataReady transitions in both directions (sync completion and data
+	/// deletion) so the sticky data scope is re-decided, surface a manual retry when the JS reload
+	/// fails, and use the server health probe to decide between "render server data behind a banner"
+	/// and "error panel" while local data is not ready.
 	/// </summary>
 	public class DataReadinessGuardTests : BunitContext
 	{
@@ -102,25 +104,116 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		}
 
 		[Fact]
-		public void CompletingSync_AfterMountDuringSync_ShouldForceReload_AndOpenGate()
+		public void CompletingSync_AfterMountDuringSync_ShouldForceReload_AndKeepContentHidden()
 		{
 			// Mount while a sync is running: the page's own data load may capture a stale snapshot.
 			_syncState.StartSync("Syncing...");
 			var cut = RenderGuard();
 			cut.Find(".data-readiness-syncing");
 
-			// Sync completes: the gate opens and the app must reload so the page re-reads
-			// the freshly synced database instead of the stale snapshot.
+			// Sync completes: the app must reload so the page re-reads the freshly synced database.
+			// The protected content must NOT render in the meantime — a snapshot captured during the
+			// sync may be partial, and rendering it while the reload is in flight is the race.
 			_syncState.Complete(DateTime.UtcNow);
 
 			cut.WaitForAssertion(() =>
 			{
-#pragma warning disable BL0010
-				_jsRuntime.Verify(js => js.InvokeAsync<object>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Once);
-#pragma warning restore BL0010
+				// InvokeVoidAsync dispatches InvokeAsync<IJSVoidResult>; Moq ignores generic type arguments when
+				// matching, so an InvokeAsync<object> setup would hijack this call and fail the return-type cast.
+				_jsRuntime.Verify(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Once);
 			});
 
-			cut.WaitForAssertion(() => cut.Find("[data-testid='protected-content']"));
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("child content must stay hidden until the reload restarts the app");
+			cut.Find(".data-readiness-reloading");
+		}
+
+		[Fact]
+		public void CompletingSync_WhenReloadFails_ShouldShowRetryAffordance_AndKeepContentHidden()
+		{
+			_jsRuntime.Setup(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()))
+				.ThrowsAsync(new InvalidOperationException("reload blocked"));
+
+			_syncState.StartSync("Syncing...");
+			var cut = RenderGuard();
+
+			_syncState.Complete(DateTime.UtcNow);
+
+			cut.WaitForAssertion(() => cut.Find(".data-readiness-reload-failed"));
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("a failed reload must never expose the stale/partial snapshot");
+			cut.Find("[data-testid='reload-retry']").Should().NotBeNull("a manual retry affordance must replace the stale snapshot");
+		}
+
+		[Fact]
+		public void ReloadFailure_Retry_ShouldReloadAgain_AndKeepContentHidden()
+		{
+			_jsRuntime.SetupSequence(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()))
+				.ThrowsAsync(new InvalidOperationException("reload blocked"))
+				.ReturnsAsync(default(IJSVoidResult)!);
+
+			_syncState.StartSync("Syncing...");
+			var cut = RenderGuard();
+
+			_syncState.Complete(DateTime.UtcNow);
+			cut.WaitForAssertion(() => cut.Find(".data-readiness-reload-failed"));
+
+			cut.Find("[data-testid='reload-retry']").Click();
+
+			cut.WaitForAssertion(() =>
+			{
+				cut.FindAll(".data-readiness-reload-failed").Should().BeEmpty("the retry must clear the error state");
+				cut.Find(".data-readiness-reloading");
+			});
+
+			cut.WaitForAssertion(() =>
+			{
+				_jsRuntime.Verify(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Exactly(2));
+			});
+
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("child content must stay hidden until the reload restarts the app");
+		}
+
+		[Fact]
+		public void NewSync_AfterPendingReload_ShouldSupersedeReloadState_AndShowSyncingGate()
+		{
+			// The JS reload resolves without restarting the app (the loose mock returns immediately), so
+			// _awaitingReload stays set. A NEW sync must supersede that pending state — otherwise the next
+			// completion is skipped by the !_awaitingReload guard and the transition spinner sticks forever.
+			_syncState.StartSync("Syncing...");
+			var cut = RenderGuard();
+
+			_syncState.Complete(DateTime.UtcNow);
+			cut.WaitForAssertion(() => cut.Find(".data-readiness-reloading"));
+
+			_syncState.StartSync("Starting sync...");
+
+			cut.WaitForAssertion(() =>
+			{
+				cut.Find(".data-readiness-syncing");
+				cut.FindAll(".data-readiness-reloading").Should().BeEmpty("a new run supersedes the pending reload state");
+			});
+		}
+
+		[Fact]
+		public async Task Ready_Mounted_WhenLocalDataDeleted_ShouldForceReload_ForScopeReDecision()
+		{
+			_tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 1, 1));
+			await _syncState.InitializeAsync();
+
+			var cut = RenderGuard();
+			cut.Find("[data-testid='protected-content']").Should().NotBeNull();
+
+			// Local data deleted in this scope's lifetime: the sticky selector would stay pinned to
+			// the now-empty local database, so the app must reload to re-decide the scope (symmetric
+			// to the sync-completion reload).
+			_syncState.ResetAfterDataDeleted();
+
+			cut.WaitForAssertion(() =>
+			{
+				_jsRuntime.Verify(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Once);
+			});
+
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("stale local content must stop rendering immediately");
+			cut.Find(".data-readiness-reloading");
 		}
 
 		[Fact]
@@ -137,9 +230,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 			_syncState.Complete(DateTime.UtcNow);
 
 			cut.WaitForAssertion(() => cut.Find("[data-testid='protected-content']"));
-#pragma warning disable BL0010
-			_jsRuntime.Verify(js => js.InvokeAsync<object>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Never);
-#pragma warning restore BL0010
+			_jsRuntime.Verify(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Never);
 		}
 
 		[Fact]

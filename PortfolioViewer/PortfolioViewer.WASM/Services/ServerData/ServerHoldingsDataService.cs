@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Models;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
@@ -11,7 +12,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 	public sealed class ServerHoldingsDataService(HttpClient httpClient) : IHoldingsDataService
 	{
 		public async Task<HoldingDisplayModel?> GetHoldingAsync(string symbol, CancellationToken cancellationToken = default)
-			=> await httpClient.GetFromJsonAsync<HoldingDisplayModel>($"api/data/holdings/{Uri.EscapeDataString(symbol)}", cancellationToken);
+		{
+			// The server renders Ok(null) as 204 No Content with an EMPTY body for a missing holding,
+			// which cannot be deserialized as JSON — check the status code before reading the content.
+			using var response = await httpClient.GetAsync($"api/data/holdings/{Uri.EscapeDataString(symbol)}", cancellationToken);
+			if (response.StatusCode == HttpStatusCode.NoContent)
+				return null;
+
+			response.EnsureSuccessStatusCode();
+			return await response.Content.ReadFromJsonAsync<HoldingDisplayModel>(cancellationToken: cancellationToken);
+		}
 
 		public async Task<List<HoldingDisplayModel>> GetHoldingsAsync(CancellationToken cancellationToken = default)
 			=> await httpClient.GetFromJsonAsync<List<HoldingDisplayModel>>("api/data/holdings", cancellationToken) ?? [];

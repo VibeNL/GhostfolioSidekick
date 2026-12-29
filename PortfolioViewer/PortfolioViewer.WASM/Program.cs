@@ -113,6 +113,9 @@ public class Program
 		builder.Services.AddScoped<HoldingsDataService>();
 		builder.Services.AddScoped<AccountDataService>();
 		builder.Services.AddScoped<TransactionService>();
+		// Singleton on the client is intentional: the tax report may stay cached for the app lifetime
+		// (one calendar day). The server registers it SCOPED instead — see ApiService Program.cs — so its
+		// 30s caching decorator bounds freshness after imports/DB refreshes.
 		builder.Services.AddSingleton<ITaxReportCacheService, TaxReportCacheService>();
 
 		// Data Issues Service

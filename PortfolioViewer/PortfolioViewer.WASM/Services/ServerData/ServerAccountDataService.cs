@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using GhostfolioSidekick.Model.Accounts;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Models;
@@ -20,7 +21,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 
 		public async Task<Account?> GetAccountByIdAsync(int accountId)
 		{
-			var account = await httpClient.GetFromJsonAsync<AccountDto>($"api/data/accounts/{accountId}");
+			// The server renders Ok(null) as 204 No Content with an EMPTY body for a missing account,
+			// which cannot be deserialized as JSON — check the status code before reading the content.
+			using var response = await httpClient.GetAsync($"api/data/accounts/{accountId}");
+			if (response.StatusCode == HttpStatusCode.NoContent)
+				return null;
+
+			response.EnsureSuccessStatusCode();
+			var account = await response.Content.ReadFromJsonAsync<AccountDto>();
 			return account is null ? null : ToAccount(account);
 		}
 

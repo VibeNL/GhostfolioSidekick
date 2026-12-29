@@ -48,6 +48,27 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 		}
 
 		[Fact]
+		public void EnsureTableIsKnown_ShouldAcceptModelTables_AndRejectUnknownNames()
+		{
+			// Arrange — build the EF model's table-name whitelist (no database access needed).
+			using var context = new DatabaseContext(_contextOptions);
+			var knownTables = context.Model.GetEntityTypes()
+				.Select(entityType => entityType.GetTableName())
+				.OfType<string>()
+				.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+			// Act & Assert — legitimate model tables pass, case-insensitively (SQLite identifier rule).
+			PortfolioClient.EnsureTableIsKnown("Accounts", knownTables);
+			PortfolioClient.EnsureTableIsKnown("accounts", knownTables);
+
+			// Unknown names (e.g. injection attempts via server sync metadata) are rejected before any
+			// dynamic SQL is built for them.
+			var ex = Assert.Throws<InvalidOperationException>(
+				() => PortfolioClient.EnsureTableIsKnown("Evil; DROP TABLE Accounts; --", knownTables));
+			Assert.Contains("Evil; DROP TABLE Accounts; --", ex.Message);
+		}
+
+		[Fact]
 		public async Task InsertDataAsync_ShouldInsertAllRows_AcrossMultipleBatches()
 		{
 			// Arrange

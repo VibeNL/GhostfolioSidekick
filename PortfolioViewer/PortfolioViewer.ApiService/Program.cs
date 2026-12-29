@@ -92,37 +92,9 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				options.UseLazyLoadingProxies();
 			}, ServiceLifetime.Scoped);
 
-			// Server data surface: reuse the WASM.Data services against the server's SQLite DB (the same DB
-			// SyncGrpcService syncs from). IServerConfigurationService MUST be registered before any data
-			// service resolves — the services read PrimaryCurrency at compute time, so a missing/wrong
-			// registration would produce values in the wrong currency.
-			builder.Services.AddSingleton<IServerConfigurationService, ServerConfigurationService>();
-			builder.Services.AddSingleton<ITaxReportCacheService, TaxReportCacheService>();
-
-			// Mandatory server-side caching for multi-user deployments: many concurrent unsynced clients would
-			// otherwise each trigger the heavy EF computations (value history is O(accounts × days), tax report
-			// is years × accounts). Short-TTL decorators around the two expensive services; IMemoryCache is a
-			// singleton, the decorators are scoped — no captive-dependency issue.
-			builder.Services.AddScoped<AccountDataService>();
-			builder.Services.AddScoped<IAccountDataService>(serviceProvider =>
-				new CachingAccountDataService(serviceProvider.GetRequiredService<AccountDataService>(), serviceProvider.GetRequiredService<IMemoryCache>()));
-			builder.Services.AddScoped<HoldingsDataService>();
-			builder.Services.AddScoped<IHoldingsDataService>(serviceProvider =>
-				new CachingHoldingsDataService(serviceProvider.GetRequiredService<HoldingsDataService>(), serviceProvider.GetRequiredService<IMemoryCache>()));
-			builder.Services.AddScoped<IDividendsService, DividendsService>();
-			builder.Services.AddScoped<ITransactionService, TransactionService>();
-			builder.Services.AddScoped<IPriceTargetsService, PriceTargetsService>();
-			builder.Services.AddScoped<IDataIssuesService, DataIssuesService>();
-
-			// IMemoryCache backs the caching decorators registered above (Caching{Account,Holdings}DataService).
-			// AddMemoryCache() is the standard registration: it wires MemoryCache's required
-			// IOptions<MemoryCacheOptions>/ILoggerFactory dependencies (MemoryCache has no parameterless
-			// constructor, so a bare AddSingleton<MemoryCache>() cannot be constructed by DI).
-			builder.Services.AddMemoryCache();
-			// CurrencyExchange requires the CONCRETE MemoryCache type (its ClearCache enumerates
-			// MemoryCache.Keys, which IMemoryCache does not expose); AddMemoryCache() registers only the
-			// IMemoryCache interface, so expose the same singleton instance under the concrete type as well.
-			builder.Services.AddSingleton(sp => (MemoryCache)sp.GetRequiredService<IMemoryCache>());
+			// Server data surface (WASM.Data services + caching decorators + tax-report cache): extracted so
+			// the DI lifetimes are directly testable - the tax-report cache must stay SCOPED on the server.
+			builder.Services.AddServerDataSurface();
 
 			// Register currency services as scoped to avoid singleton dependency issues
 			builder.Services.AddScoped<ICurrencyExchange, CurrencyExchange>();

@@ -57,6 +57,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 		private bool IsLoading = true;
 		private bool IsReloading;
 
+		/// <summary>
+		/// LocalDataReady captured at mount. The DataScopeSelector decision is sticky for the app
+		/// lifetime, so a readiness transition from this baseline (sync completed while not ready, or
+		/// local data deleted) must force an app-wide reload to re-decide Local vs Server.
+		/// </summary>
+		private bool _mountedLocalDataReady;
+
+		/// <summary>One-shot guard so a terminal sync transition is handled exactly once per run.</summary>
+		private bool _syncTransitionHandled;
+
 		// Dashboard KPI data
 		private List<HoldingDisplayModel> Holdings { get; set; } = [];
 		private List<DividendModel> DashboardUpcomingDividends { get; set; } = [];
@@ -225,6 +235,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		private async Task LoadDashboardDataAsync()
 		{
+			// A sync run rewrites the local database (a full sync clears the tables before inserting
+			// replacement chunks; a partial sync deletes rows since the last sync). Reading the
+			// SQLite tables while that is in flight can capture a cleared or partially repopulated
+			// snapshot, so defer KPI loading until the run finishes — the SyncStateService event
+			// handler refreshes the dashboard on completion. The sync controls live outside this
+			// method and stay available during the run.
+			if (SyncState.IsSyncing)
+			{
+				return;
+			}
+
 			try
 			{
 				Holdings = await HoldingsDataService.GetHoldingsAsync();
@@ -281,6 +302,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			}
 
 			// Last-sync state comes from the global SyncStateService (initialized from localStorage at startup).
+			// Capture the readiness baseline for transition detection (see OnSyncStateChanged).
+			_mountedLocalDataReady = SyncState.LocalDataReady;
 			SyncState.OnChanged += OnSyncStateChanged;
 
 			// Load dashboard KPI data
@@ -340,7 +363,76 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		private void OnSyncStateChanged()
 		{
+			if (SyncState.IsSyncing)
+			{
+				// A run is in flight: dashboard reads are suppressed (see LoadDashboardDataAsync) and
+				// the next terminal transition must be handled once when it finishes.
+				_syncTransitionHandled = false;
+				_ = InvokeAsync(StateHasChanged);
+				return;
+			}
+
+			var terminal = SyncState.Phase == SyncPhase.Completed || SyncState.Phase == SyncPhase.Failed;
+			var dataDeleted = SyncState.Phase == SyncPhase.Idle && _mountedLocalDataReady && !SyncState.LocalDataReady;
+
+			// Terminal transitions are handled once per run; a deletion is inherently one-shot because
+			// the handler clears _mountedLocalDataReady.
+			if ((terminal && !_syncTransitionHandled) || dataDeleted)
+			{
+				_syncTransitionHandled = true;
+				_ = HandleSyncTransitionAsync();
+			}
+
 			_ = InvokeAsync(StateHasChanged);
+		}
+
+		private async Task HandleSyncTransitionAsync()
+		{
+			if (SyncState.Phase == SyncPhase.Completed || SyncState.Phase == SyncPhase.Failed)
+			{
+				// The run finished: refresh the KPIs against the now-settled database (reads were
+				// suppressed while the tables were being rewritten). After a failed run the local
+				// database may be empty or partial, so the refreshed snapshot is shown next to the
+				// failure status rather than trusted as complete.
+				await LoadDashboardDataAsync();
+			}
+
+			// Home is deliberately NOT wrapped in DataReadinessGuard (it hosts the sync UI), so the
+			// ungated path must trigger the same app-wide reload the guard uses after a sync whenever
+			// LocalDataReady transitions — in BOTH directions:
+			//  - sync completed while the app booted without local data → the sticky DataScopeSelector
+			//    pinned every decorated service to Server; without the reload the app keeps serving
+			//    HTTP data and fails offline despite LocalDataReady=true;
+			//  - local data deleted → the selector would stay pinned to Local and read the deleted
+			//    database while the guard advertises server data.
+			// The reload recreates the container so the scope is re-decided (same forceBlazorReload
+			// path as DataReadinessGuard; after a successful reload the app restarts anyway).
+			var becameReady = SyncState.Phase == SyncPhase.Completed && !_mountedLocalDataReady;
+			var readinessLost = _mountedLocalDataReady && !SyncState.LocalDataReady && SyncState.Phase == SyncPhase.Idle;
+
+			if (becameReady || readinessLost)
+			{
+				_mountedLocalDataReady = false; // one-shot: the transition is handled
+				await ForceReloadForScopeTransitionAsync();
+			}
+
+			await InvokeAsync(StateHasChanged);
+		}
+
+		private async Task ForceReloadForScopeTransitionAsync()
+		{
+			try
+			{
+				await JSRuntime.InvokeVoidAsync("forceBlazorReload");
+			}
+			catch (Exception ex) when (ex is not OperationCanceledException)
+			{
+				// Best effort: keep the page usable with the refreshed KPI snapshot. The dashboard
+				// was refreshed above, so the user still sees the best data available for the
+				// current scope; navigating away and back does not re-decide the sticky scope, but
+				// the next full app restart will.
+				Console.WriteLine($"Failed to force Blazor reload after a data-readiness transition: {ex.Message}");
+			}
 		}
 
 		public void Dispose()

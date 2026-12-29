@@ -75,6 +75,51 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Services
 		}
 
 		[Fact]
+		public async Task CachingHoldingsDataService_GetHolding_IsServedFromCachedHoldingsList()
+		{
+			var holdings = new List<HoldingDisplayModel> { Holding("MSFT") };
+			var inner = new Mock<IHoldingsDataService>();
+			_ = inner.Setup(x => x.GetHoldingsAsync(It.IsAny<CancellationToken>()))
+				.ReturnsAsync(holdings);
+			var service = new CachingHoldingsDataService(inner.Object, _cache);
+
+			// Case-insensitive symbol match, served from the cached list.
+			var first = await service.GetHoldingAsync("msft", TestContext.Current.CancellationToken);
+			var second = await service.GetHoldingAsync("MSFT", TestContext.Current.CancellationToken);
+
+			first.Should().NotBeNull();
+			first!.Symbols.Should().BeEquivalentTo(["MSFT"]);
+			second.Should().BeSameAs(first);
+
+			// The cached holdings list is the only inner call — the expensive per-symbol lookup
+			// (which recomputes the entire portfolio) must never be used.
+			inner.Verify(x => x.GetHoldingsAsync(It.IsAny<CancellationToken>()), Times.Once);
+			inner.Verify(x => x.GetHoldingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+		}
+
+		[Fact]
+		public async Task CachingHoldingsDataService_GetHolding_UnknownSymbol_ReturnsNull()
+		{
+			var inner = new Mock<IHoldingsDataService>();
+			_ = inner.Setup(x => x.GetHoldingsAsync(It.IsAny<CancellationToken>()))
+				.ReturnsAsync(new List<HoldingDisplayModel> { Holding("MSFT") });
+			var service = new CachingHoldingsDataService(inner.Object, _cache);
+
+			var result = await service.GetHoldingAsync("TSLA", TestContext.Current.CancellationToken);
+
+			result.Should().BeNull();
+		}
+
+		private static HoldingDisplayModel Holding(params string[] symbols) => new()
+		{
+			Symbols = [.. symbols],
+			CurrentValue = Money.Zero(Currency.EUR),
+			AveragePrice = Money.Zero(Currency.EUR),
+			CurrentPrice = Money.Zero(Currency.EUR),
+			GainLoss = Money.Zero(Currency.EUR),
+		};
+
+		[Fact]
 		public async Task CachingHoldingsDataService_DifferentAccountIds_AreSeparateCacheEntries()
 		{
 			var inner = new Mock<IHoldingsDataService>();

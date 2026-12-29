@@ -6,7 +6,20 @@
 @inject IServerDataAvailabilityProbe ServerDataProbe
 @inject IJSRuntime JSRuntime
 
-@if (SyncState.IsSyncing)
+@if (_reloadFailed)
+{
+	@* The transition (sync completed or data deleted) could not be applied by the JS reload: never
+	   fall back to a snapshot that may be stale or partial — offer a manual retry instead. *@
+	<div class="data-readiness-gate data-readiness-reload-failed d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
+		<i class="bi bi-exclamation-triangle display-4 text-warning mb-3" aria-hidden="true"></i>
+		<h5>Refresh failed</h5>
+		<p class="text-muted mb-3">Your portfolio data changed, but the page could not refresh automatically. Stale data is not shown — retry the refresh to continue.</p>
+		<button type="button" class="btn btn-primary" data-testid="reload-retry" @onclick="RetryReloadAsync">
+			<i class="bi bi-arrow-repeat me-2" aria-hidden="true"></i>Retry refresh
+		</button>
+	</div>
+}
+else if (SyncState.IsSyncing)
 {
 	<div class="data-readiness-gate data-readiness-syncing d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
 		<div class="spinner-border text-primary mb-3" role="status">
@@ -14,6 +27,21 @@
 		</div>
 		<h5 class="text-muted">Syncing portfolio data…</h5>
 		<p class="text-muted mb-0">This page will update automatically once the sync finishes.</p>
+	</div>
+}
+else if (_awaitingReload)
+{
+	@* A readiness transition was observed (sync completed or data deleted). Keep the protected
+	   content hidden until forceBlazorReload actually restarts the app: a page that mounted during
+	   the sync may have captured partial local rows in its own lifecycle, and rendering that
+	   snapshot while the reload is in flight is exactly the race we must avoid. After a successful
+	   reload the fresh app instance re-decides the sticky data scope anyway. *@
+	<div class="data-readiness-gate data-readiness-reloading d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
+		<div class="spinner-border text-primary mb-3" role="status">
+			<span class="visually-hidden">Refreshing...</span>
+		</div>
+		<h5 class="text-muted">Applying your data changes…</h5>
+		<p class="text-muted mb-0">This page will refresh automatically.</p>
 	</div>
 }
 else if (!SyncState.LocalDataReady && !LocalOnly && _serverReachable)
@@ -59,6 +87,24 @@ else
 	private bool _mountedWhileUnreliable;
 
 	/// <summary>
+	/// True when local data was ready at mount. A later transition to not-ready (local data deleted)
+	/// must reload the app as well: the sticky IDataScopeSelector would otherwise stay pinned to the
+	/// now-empty local database while the guard advertises server data (symmetric to the
+	/// sync-completion reload, which re-decides the scope to Local).
+	/// </summary>
+	private bool _mountedWithLocalDataReady;
+
+	/// <summary>
+	/// True while the post-transition app reload is in flight (or has succeeded and is tearing this
+	/// app instance down). The protected content stays hidden until the reload actually restarts the
+	/// app, so a snapshot captured mid-transition can never render.
+	/// </summary>
+	private bool _awaitingReload;
+
+	/// <summary>True when the JS reload failed: show a manual retry instead of the stale snapshot.</summary>
+	private bool _reloadFailed;
+
+	/// <summary>
 	/// True for pages whose primary content is read from the local SQLite database OUTSIDE the six
 	/// decorated data interfaces (raw IDbContextFactory queries, or a local-only primary section).
 	/// Those pages can never be served by the server fallback: the server probe is skipped entirely
@@ -77,6 +123,7 @@ else
 	protected override async Task OnInitializedAsync()
 	{
 		_mountedWhileUnreliable = SyncState.IsSyncing || !SyncState.LocalDataReady;
+		_mountedWithLocalDataReady = SyncState.LocalDataReady;
 		SyncState.OnChanged += OnSyncStateChanged;
 
 		if (!SyncState.LocalDataReady && !LocalOnly)
@@ -89,30 +136,62 @@ else
 
 	private void OnSyncStateChanged()
 	{
-		if (_mountedWhileUnreliable && !SyncState.IsSyncing && SyncState.Phase == SyncPhase.Completed)
+		if (SyncState.IsSyncing)
+		{
+			// A new run supersedes any failed or still-pending reload attempt; the syncing gate is shown
+			// instead, and the reload state must clear so the next completion can trigger a fresh reload.
+			_reloadFailed = false;
+			_awaitingReload = false;
+		}
+
+		// Both readiness transitions flip the source the sticky IDataScopeSelector pinned to at
+		// startup, so both require the app-wide reload:
+		//  - sync completed while this page mounted unreliably → re-decide to Local;
+		//  - local data deleted while this page mounted ready → re-decide to Server (or gate).
+		var syncCompletedNow = _mountedWhileUnreliable && !SyncState.IsSyncing && SyncState.Phase == SyncPhase.Completed;
+		var readinessLostNow = _mountedWithLocalDataReady && !SyncState.LocalDataReady && !SyncState.IsSyncing && SyncState.Phase == SyncPhase.Idle;
+
+		if ((syncCompletedNow || readinessLostNow) && !_awaitingReload && !_reloadFailed)
 		{
 			_mountedWhileUnreliable = false;
+			_mountedWithLocalDataReady = false;
+			_awaitingReload = true;
+			_reloadFailed = false;
 
-			// Force a full app reload so every page re-reads the now-complete local database.
-			// Without this, a snapshot loaded during the in-flight sync would be rendered as soon
-			// as the gate opens.
-			_ = ReloadAfterSyncAsync();
+			// Force a full app reload so every page re-reads the now-complete local database and the
+			// scope is re-decided. Until the reload actually restarts the app, ChildContent stays
+			// hidden (the _awaitingReload gate renders the transition state instead of the possibly
+			// stale/partial snapshot captured during the sync).
+			_ = TriggerAppReloadAsync();
 		}
 
 		_ = InvokeAsync(StateHasChanged);
 	}
 
-	private async Task ReloadAfterSyncAsync()
+	private async Task TriggerAppReloadAsync()
 	{
 		try
 		{
 			await JSRuntime.InvokeVoidAsync("forceBlazorReload");
+			// forceBlazorReload clears the caches and reloads, which restarts this app instance;
+			// nothing renders afterwards. If it somehow resolves without restarting, keep the
+			// transition state visible rather than rendering a stale/partial snapshot.
 		}
 		catch
 		{
-			// Best effort: if the reload cannot run, the gate still shows the current state and
-			// navigating away and back refreshes the page.
+			// The reload cannot run: surface a manual retry instead of the stale snapshot, and keep
+			// the gate semantics (the protected content stays hidden until a successful reload).
+			_awaitingReload = false;
+			_reloadFailed = true;
+			await InvokeAsync(StateHasChanged);
 		}
+	}
+
+	private async Task RetryReloadAsync()
+	{
+		_reloadFailed = false;
+		_awaitingReload = true;
+		await TriggerAppReloadAsync();
 	}
 
 	private Task SyncNowAsync()

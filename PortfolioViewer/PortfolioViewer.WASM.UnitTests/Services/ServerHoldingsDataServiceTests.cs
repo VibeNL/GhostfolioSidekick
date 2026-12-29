@@ -9,27 +9,60 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 	/// <summary>
 	/// Wire-contract tests for the holdings client's bulk price history: symbols must be sent as repeated
 	/// "symbols" query keys (matching the server's [FromQuery] string[]? binding) alongside the date range.
+	/// A missing holding arrives as HTTP 204 No Content with an EMPTY body (MVC renders Ok(null) as 204),
+	/// which must map to null without attempting JSON deserialization.
 	/// </summary>
 	public class ServerHoldingsDataServiceTests
 	{
-		private sealed class StubHttpMessageHandler(string json) : HttpMessageHandler
+		private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
 		{
 			public List<HttpRequestMessage> Requests { get; } = [];
 
 			protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
 			{
 				Requests.Add(request);
-				return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-				{
-					Content = new StringContent(json, Encoding.UTF8, "application/json"),
-				});
+				return Task.FromResult(responder(request));
 			}
+		}
+
+		private static HttpResponseMessage Json(string payload)
+			=> new HttpResponseMessage(HttpStatusCode.OK)
+			{
+				Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+			};
+
+		[Fact]
+		public async Task GetHolding_MissingHolding_ShouldReturnNull_OnNoContentResponse()
+		{
+			// The real server response for a missing holding is 204 No Content with an EMPTY body —
+			// deserializing JSON from it would throw JsonException.
+			var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+			using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test/") };
+			var cut = new ServerHoldingsDataService(httpClient);
+
+			var holding = await cut.GetHoldingAsync("MSFT", TestContext.Current.CancellationToken);
+
+			holding.Should().BeNull();
+			handler.Requests[0].RequestUri!.ToString().Should().Be("http://test/api/data/holdings/MSFT");
+		}
+
+		[Fact]
+		public async Task GetHolding_ServerError_ShouldThrowHttpRequestException()
+		{
+			// A non-2xx response must surface as HttpRequestException (consistent with the
+			// GetFromJsonAsync-based methods), not as a JsonException from the error body.
+			var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+			using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test/") };
+			var cut = new ServerHoldingsDataService(httpClient);
+
+			var act = () => cut.GetHoldingAsync("MSFT", TestContext.Current.CancellationToken);
+			await act.Should().ThrowAsync<HttpRequestException>();
 		}
 
 		[Fact]
 		public async Task GetHoldingPriceHistoryBulk_ShouldRepeatSymbolsQueryKeys()
 		{
-			var handler = new StubHttpMessageHandler("""{"MSFT": [], "AAPL": []}""");
+			var handler = new StubHttpMessageHandler(_ => Json("""{"MSFT": [], "AAPL": []}"""));
 			using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test/") };
 			var cut = new ServerHoldingsDataService(httpClient);
 
@@ -48,7 +81,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task GetHoldingPriceHistoryBulk_WithNoSymbols_ShouldSendOnlyDateRange()
 		{
-			var handler = new StubHttpMessageHandler("{}");
+			var handler = new StubHttpMessageHandler(_ => Json("{}"));
 			using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test/") };
 			var cut = new ServerHoldingsDataService(httpClient);
 

@@ -8,14 +8,21 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 	/// Decorator adding short-TTL server-side caching to the heavy computations of IHoldingsDataService
 	/// (holdings lists and time-series are the largest payloads and the most expensive queries).
 	/// Required for multi-user deployments: many concurrent unsynced clients would otherwise each
-	/// recompute these against SQLite. Single-holding lookups are cheap and pass through uncached.
+	/// recompute these against SQLite. Single-holding lookups are served from this decorator's cached
+	/// holdings list — the inner service recomputes the ENTIRE portfolio (weights, gain/loss) per call.
 	/// </summary>
 	public sealed class CachingHoldingsDataService(IHoldingsDataService inner, IMemoryCache cache) : IHoldingsDataService
 	{
 		private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
 
-		public Task<HoldingDisplayModel?> GetHoldingAsync(string symbol, CancellationToken cancellationToken = default) =>
-			inner.GetHoldingAsync(symbol, cancellationToken);
+		public async Task<HoldingDisplayModel?> GetHoldingAsync(string symbol, CancellationToken cancellationToken = default)
+		{
+			// Select from the cached holdings list instead of passing through: the inner single-holding
+			// lookup internally recomputes the whole portfolio per request, so pass-through is expensive.
+			var holdings = await GetHoldingsAsync(cancellationToken);
+			return holdings.FirstOrDefault(holding => holding.Symbols is not null
+				&& holding.Symbols.Any(symbolInHolding => string.Equals(symbolInHolding, symbol, StringComparison.OrdinalIgnoreCase)));
+		}
 
 		public async Task<List<HoldingDisplayModel>> GetHoldingsAsync(CancellationToken cancellationToken = default)
 		{

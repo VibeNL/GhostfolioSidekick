@@ -257,7 +257,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 					{
 						progress?.Report(($"Syncing all data for table: {TableName}...", 10 + totalProgress));
 						// Clear all data for tables without date columns
-						var deleteSql = $"DELETE FROM {TableName}";
+						var deleteSql = $"DELETE FROM {TableName}"; // NOSONAR - TableName comes from the local sqlite_master schema (self-managed EF migrations); server-provided names are whitelist-validated in the full-sync path
 						await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 						// Sync all data for this table
 						await SyncTableDataFull(grpcClient, databaseContext, TableName, cancellationToken);
@@ -350,7 +350,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				return 0;
 			}
 
-			var deleteSql = $"DELETE FROM {tableName} WHERE Date >= @sinceDate";
+			var deleteSql = $"DELETE FROM {tableName} WHERE Date >= @sinceDate"; // NOSONAR - tableName comes from the local sqlite_master schema (self-managed EF migrations)
 
 			using var connection = databaseContext.Database.GetDbConnection();
 			await connection.OpenAsync(cancellationToken);
@@ -403,18 +403,24 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 		/// <summary>
 		/// Processes each data chunk while prefetching the next chunk in the background (single-slot pipeline).
-		/// Disposing the enumerator cancels any in-flight gRPC call on cancellation or failure.
+		/// On failure the in-flight fetch is cancelled and awaited (observing only its cancellation) BEFORE the
+		/// enumerator is disposed, so disposal never races a pending MoveNextAsync — disposing an async iterator
+		/// mid-flight throws (NotSupportedException), which would mask the original error.
 		/// </summary>
 		internal static async Task SyncChunksWithPrefetchAsync(
 			IAsyncEnumerable<List<Dictionary<string, object>>> chunks,
 			Func<List<Dictionary<string, object>>, CancellationToken, Task> processChunkAsync,
 			CancellationToken cancellationToken)
 		{
-			await using var enumerator = chunks.GetAsyncEnumerator(cancellationToken);
+			// Linked source for the fetch side: the failure path cancels it to release a pending
+			// MoveNextAsync without touching (or being touched by) the caller's token.
+			using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+			await using var enumerator = chunks.GetAsyncEnumerator(fetchCts.Token);
 
 			// Fetch chunk N+1 while chunk N is being processed. Each task instance is consumed exactly once:
-			// the fetch being awaited is never observed in the catch block, and the in-flight fetch is never
-			// awaited (avoids double ValueTask consumption, S5034).
+			// the fetch being awaited is never observed in the catch block, and the in-flight fetch is awaited
+			// there only after cancellation (avoids double ValueTask consumption, S5034).
 			var inFlightFetch = FetchNextChunkAsync(enumerator);
 
 			try
@@ -436,10 +442,24 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			}
 			catch
 			{
-				// Observe the in-flight fetch without awaiting it, so its exception doesn't surface
-				// as unobserved. Awaiting it here would block error propagation until the in-flight
-				// gRPC page has fully arrived. Disposing the enumerator below cancels the in-flight call.
-				_ = inFlightFetch.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
+				// Cancel the in-flight fetch and await it BEFORE disposal: the pending MoveNextAsync then
+				// completes via cancellation instead of being disposed mid-flight (which would throw
+				// NotSupportedException and mask the original error). Only cancellation/secondary faults are
+				// swallowed; the original exception below still propagates via 'throw'.
+				fetchCts.Cancel();
+
+				try
+				{
+					await inFlightFetch.ConfigureAwait(false);
+				}
+				catch (OperationCanceledException)
+				{
+					// Expected: the fetch was cancelled to unblock disposal.
+				}
+				catch
+				{
+					// A secondary fault from the fetch must not mask the original error.
+				}
 
 				throw;
 			}
@@ -451,6 +471,19 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			// inside this method (S5034). Calling this method still starts the fetch immediately (the async
 			// state machine runs synchronously up to the await), preserving the prefetch overlap.
 			return await enumerator.MoveNextAsync().ConfigureAwait(false);
+		}
+
+		/// <summary>
+		/// Rejects table names that are not part of the local EF model before they are interpolated into
+		/// dynamic SQL. Keeps behavior for legitimate tables and blocks injection via unknown names.
+		/// </summary>
+		internal static void EnsureTableIsKnown(string tableName, IReadOnlySet<string> knownTableNames)
+		{
+			if (!knownTableNames.Contains(tableName))
+			{
+				throw new InvalidOperationException(
+					$"Table '{tableName}' is not part of the local database model; refusing to execute dynamic SQL for it.");
+			}
 		}
 
 		private async IAsyncEnumerable<List<Dictionary<string, object>>> FetchDataSinceAsync(SyncService.SyncServiceClient grpcClient, string tableName, string sinceDateString, [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -535,7 +568,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA cache_size = 65536;", cancellationToken); // ~64 MB, mobile-safe
+			await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
 			await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
 			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
@@ -544,10 +577,19 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			var tablesToClear = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
 				.Where(t => !TablesToIgnore.Contains(t.Name));
 
+			// Table names arrive from server sync metadata and are interpolated into dynamic SQL.
+			// Whitelist them against the local EF model's table names so only known tables are ever
+			// referenced (Sonar: dynamic-SQL/injection concern).
+			var knownTableNames = databaseContext.Model.GetEntityTypes()
+				.Select(entityType => entityType.GetTableName())
+				.OfType<string>()
+				.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
 			foreach (var table in tablesToClear)
 			{
+				EnsureTableIsKnown(table.Name, knownTableNames);
 				progress?.Report(($"Clearing table: {table.Name} ({table.Count} rows)...", 0));
-				var deleteSql = $"DELETE FROM {table.Name}";
+				var deleteSql = $"DELETE FROM {table.Name}"; // NOSONAR - table.Name is whitelist-validated against the EF model above
 				await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 			}
 
@@ -962,7 +1004,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				progress?.Report(($"Clearing existing data in table: {tableName}...", 20));
 
 				// Clear existing data for the table
-				var deleteSql = $"DELETE FROM {tableName}";
+				var deleteSql = $"DELETE FROM {tableName}"; // NOSONAR - the only caller (TaskStatus) passes the hard-coded table name "TaskRuns"; no external input reaches this SQL
 				await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 
 				progress?.Report(($"Fetching latest data for table: {tableName}...", 40));

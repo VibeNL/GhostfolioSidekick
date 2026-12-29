@@ -8,8 +8,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 	/// <summary>
 	/// Tests for the HTTP account client against the /api/data contract: the request URL must match the
 	/// server route (including the symbolFilter query key) and AccountDto responses must map back to the
-	/// display fields the pages need (Id, Name, Comment, Platform name). A missing account deserializes
-	/// from the JSON null body the server sends.
+	/// display fields the pages need (Id, Name, Comment, Platform name). A missing account arrives as
+	/// HTTP 204 No Content with an EMPTY body (MVC renders Ok(null) as 204), which must map to null
+	/// without attempting JSON deserialization.
 	/// </summary>
 	public class ServerAccountDataServiceTests
 	{
@@ -51,9 +52,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public async Task GetAccountById_MissingAccount_ShouldReturnNull()
+		public async Task GetAccountById_MissingAccount_ShouldReturnNull_OnNoContentResponse()
 		{
-			var handler = new StubHttpMessageHandler(_ => Json("null"));
+			// The real server response for a missing account is 204 No Content with an EMPTY body
+			// (Ok(null) in MVC) — deserializing JSON from it would throw JsonException.
+			var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
 			using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test/") };
 			var cut = new ServerAccountDataService(httpClient);
 
@@ -61,6 +64,19 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 
 			account.Should().BeNull();
 			handler.Requests[0].RequestUri!.ToString().Should().Be("http://test/api/data/accounts/99");
+		}
+
+		[Fact]
+		public async Task GetAccountById_ServerError_ShouldThrowHttpRequestException()
+		{
+			// A non-2xx response must surface as HttpRequestException (consistent with the
+			// GetFromJsonAsync-based methods), not as a JsonException from the error body.
+			var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+			using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("http://test/") };
+			var cut = new ServerAccountDataService(httpClient);
+
+			var act = () => cut.GetAccountByIdAsync(99);
+			await act.Should().ThrowAsync<HttpRequestException>();
 		}
 
 		[Fact]

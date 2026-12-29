@@ -73,10 +73,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public async Task StartSyncAsync_OnFailure_MarksFailed_AndKeepsLocalDataReadyUnchanged()
+		public async Task StartSyncAsync_OnFailure_InvalidatesReadiness_AndClearsPersistedMarker()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
 			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
+			var syncState = new SyncStateService(tracking.Object);
+			await syncState.InitializeAsync();
+			syncState.LocalDataReady.Should().BeTrue();
+
 			var client = new Mock<ISyncClient>();
 			client
 				.Setup(c => c.SyncPortfolio(It.IsAny<IProgress<(string action, int progress)>>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
@@ -88,8 +92,47 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			syncState.Phase.Should().Be(SyncPhase.Failed);
 			syncState.IsSyncing.Should().BeFalse();
 			syncState.LastError.Should().Be("sync exploded");
-			syncState.LocalDataReady.Should().BeFalse();
+			syncState.LocalDataReady.Should().BeFalse("a failed run may leave an empty or partial database behind");
 			tracking.Verify(t => t.SetLastSyncTimeAsync(It.IsAny<DateTime>()), Times.Never);
+			tracking.Verify(t => t.ClearSyncTimeAsync(), Times.Once,
+				"the persisted marker must be removed so a restart cannot advertise readiness");
+		}
+
+		[Fact]
+		public async Task StartSyncAsync_WhenMarkerClearFails_StillMarksFailed()
+		{
+			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.ClearSyncTimeAsync()).ThrowsAsync(new InvalidOperationException("storage offline"));
+			var syncState = new SyncStateService(tracking.Object);
+			var client = new Mock<ISyncClient>();
+			client
+				.Setup(c => c.SyncPortfolio(It.IsAny<IProgress<(string action, int progress)>>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+				.Returns(Task.FromException(new InvalidOperationException("sync exploded")));
+			var orchestrator = CreateOrchestrator(syncState, client.Object, syncTrackingService: tracking.Object);
+
+			await orchestrator.StartSyncAsync();
+
+			syncState.Phase.Should().Be(SyncPhase.Failed);
+			syncState.LastError.Should().Be("sync exploded");
+			syncState.LocalDataReady.Should().BeFalse();
+		}
+
+		[Fact]
+		public async Task StartSyncAsync_OnSuccess_RestoresReadiness_InvalidatedByTheDestructivePhase()
+		{
+			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
+			var syncState = new SyncStateService(tracking.Object);
+			await syncState.InitializeAsync();
+
+			var orchestrator = CreateOrchestrator(syncState, CompletingClient().Object, syncTrackingService: tracking.Object);
+
+			await orchestrator.StartSyncAsync();
+
+			syncState.LocalDataReady.Should().BeTrue("readiness is restored after the marker was re-persisted");
+			syncState.LastSyncCompletedAt.Should().NotBeNull();
+			tracking.Verify(t => t.SetLastSyncTimeAsync(It.IsAny<DateTime>()), Times.Once);
+			tracking.Verify(t => t.ClearSyncTimeAsync(), Times.Never, "a successful run keeps the persisted marker");
 		}
 
 		[Fact]

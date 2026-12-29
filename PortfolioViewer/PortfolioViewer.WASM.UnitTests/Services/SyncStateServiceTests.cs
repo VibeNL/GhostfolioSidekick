@@ -135,7 +135,59 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public void Fail_StoresError_AndKeepsLocalDataReadyUnchanged()
+		public async Task BeginDestructiveSync_InvalidatesReadiness_BeforeTheDestructiveWrites()
+		{
+			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
+			var service = CreateService(tracking.Object);
+			await service.InitializeAsync();
+			service.LocalDataReady.Should().BeTrue();
+
+			var raised = 0;
+			service.OnChanged += () => raised++;
+
+			service.BeginDestructiveSync();
+
+			service.LocalDataReady.Should().BeFalse("readiness must be invalidated before the tables are cleared");
+			raised.Should().Be(1, "subscribers (guards, Home) must react to the invalidation");
+			tracking.Verify(t => t.ClearSyncTimeAsync(), Times.Never,
+				"the persisted marker is the partial-sync cursor for the run; it is only removed on failure");
+		}
+
+		[Fact]
+		public void BeginDestructiveSync_WhenAlreadyNotReady_RaisesNothing()
+		{
+			var service = CreateService();
+			var raised = 0;
+			service.OnChanged += () => raised++;
+
+			service.BeginDestructiveSync();
+
+			service.LocalDataReady.Should().BeFalse();
+			raised.Should().Be(0, "no state actually changed: no redundant render");
+		}
+
+		[Fact]
+		public async Task Complete_AfterBeginDestructiveSync_RestoresReadiness()
+		{
+			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
+			var service = CreateService(tracking.Object);
+			await service.InitializeAsync();
+
+			service.StartSync("Starting sync...");
+			service.BeginDestructiveSync();
+			service.LocalDataReady.Should().BeFalse();
+
+			var completedAt = new DateTime(2026, 12, 21, 9, 0, 0);
+			service.Complete(completedAt);
+
+			service.LocalDataReady.Should().BeTrue("readiness is restored only after the run persisted successfully");
+			service.LastSyncCompletedAt.Should().Be(completedAt);
+		}
+
+		[Fact]
+		public void Fail_StoresError_AndDowngradesLocalDataReady()
 		{
 			var service = CreateService();
 
@@ -149,17 +201,23 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public void Fail_DoesNotDowngradeAlreadyReadyData()
+		public void Fail_AfterCompletedSync_InvalidatesLocalDataReadiness()
 		{
 			var service = CreateService();
 
 			service.StartSync("Starting sync...");
 			service.Complete(new DateTime(2026, 12, 20, 8, 0, 0));
+
+			// A re-sync failed midway: the tables may have been cleared or only partially
+			// repopulated, so readiness (and the in-session completion stamp) must be dropped —
+			// the guards must show the not-synced gate instead of exposing partial data.
 			service.StartSync("Starting sync...");
 			service.Fail("boom");
 
 			service.Phase.Should().Be(SyncPhase.Failed);
-			service.LocalDataReady.Should().BeTrue("local data from the previous successful sync must stay available");
+			service.LastError.Should().Be("boom");
+			service.LocalDataReady.Should().BeFalse("a failed run may leave an empty or partial database behind");
+			service.LastSyncCompletedAt.Should().BeNull();
 		}
 
 		[Fact]
