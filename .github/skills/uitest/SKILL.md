@@ -58,6 +58,22 @@ Use this skill when user asks any of:
    - If screenshot shows blank/partial render, correlate with `[Browser Console]` errors and `#blazor-error-ui`.
    - Keep screenshot path in failure summary so repro/debug starts from same visual state.
 
+## Standalone live verification (optional, stronger evidence)
+
+UITests already run the real API host + real browser in-process. When you need to verify the **actual deployment path** (the standalone ApiService `.exe` serving the staged WASM client from its own wwwroot), do this instead of building an ad-hoc harness:
+
+1. `dotnet build PortfolioViewer\PortfolioViewer.ApiService` — the `StageWasmClientForApiService` target publishes the WASM client into the project's wwwroot.
+2. Run `bin\Debug\net11.0\GhostfolioSidekick.PortfolioViewer.ApiService.exe` with:
+   - `WorkingDirectory` = the exe's directory (ApiService resolves wwwroot from `Directory.GetCurrentDirectory()` — running it from anywhere else serves no SPA).
+   - `DATABASE_PATH` = a temp dir (ApiService reads `BackupDatabaseFilePath` → `<dir>\ghostfolio_backup.db`; seed that exact file).
+   - `GHOSTFOLIO_ACCESTOKEN` = a test token (note the env-var spelling — `ACCESTOKEN`).
+   - `ASPNETCORE_URLS` = e.g. `http://127.0.0.1:5199`.
+3. Seed the DB via `DatabaseContext` + `Database.Migrate()` + minimal entities (Platform, Account, SymbolProfiles, Holdings with profiles, CalculatedSnapshots on one date) — mirror `TestDataSeeder` in the UITests project.
+4. Drive a real browser (Microsoft.Playwright, same version as `Directory.Packages.props`): log in via the `/login` form, then `localStorage.removeItem('lastSyncTime')` + reload to simulate "never synced"; gated pages must then show the server-data banner with real server rows, never the not-synced gate.
+5. Gotchas learned the hard way: redirect the child process's stdout/stderr **before** `BeginOutputReadLine()` (unredirected → the call throws and the un-killed child orphans, holding the port and the pipe); always kill the child in a `finally` guarded for "never started".
+
+Evidence to capture: banner text, rendered row count, `/api/data/holdings` payload, and EF lazy-load queries (`SELECT ... FROM SymbolProfiles WHERE HoldingId = @p`) in the API log.
+
 ## Authoring Rules
 
 - Reuse `PlaywrightTestBase` and call `SetupAsync()` unless test intentionally targets pre-login behavior.

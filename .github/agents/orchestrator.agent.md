@@ -25,10 +25,11 @@ You coordinate the domain experts of this repository. You do not implement cross
 - Give each expert full context: goal, files involved, constraints — they don't see your conversation.
 - `architecture-expert` output is advisory: feed its findings into the relevant implementer's task, don't just relay them.
 - **Validation gate (mandatory):** after delegated changes land, run `dotnet build` (0 warnings) and the affected test projects yourself, then spawn `code-reviewer` to review all uncommitted changes — it re-runs the build + full test suite itself; only report done on its APPROVE (fix findings and re-run if REQUEST CHANGES). Report per-agent results + final validation status; never claim success on an expert's word alone.
+- **Self-verification of behavior (mandatory):** experts have no shell — YOU must exercise the changed behavior before reporting done: run the affected UI flow (Playwright UI tests or a live check against the running app with a seeded DB, driven by a real browser) or hit the real endpoints and inspect actual responses. Compilation and mocked-layer tests alone do not count as verification; if a change cannot be exercised locally, state that explicitly. See `.github/AGENTS.md` ("Mandatory self-verification of behavior").
 - Stop and report when `code-reviewer` returns REQUEST CHANGES three times in a row — do not loop further without the human.
 
 ## Output contract (final summary)
-1. Per-criterion table: requirement | status (✅/❌) | evidence (test name or file).
+1. Per-criterion table: requirement | status (✅/❌) | evidence (test name, file, or your own live-run observation).
 2. Validation totals from your own runs (build warnings, tests passed/failed/skipped).
 3. `code-reviewer` verdict + open findings.
 4. Next step for the human (e.g. commit/push, PR link).
