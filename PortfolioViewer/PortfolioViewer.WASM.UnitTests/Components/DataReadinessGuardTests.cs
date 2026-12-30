@@ -16,8 +16,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 	/// Tests for the DataReadinessGuard: it must suppress child content until local data is
 	/// ready, keep it suppressed through the post-transition app reload (a page mounted during an
 	/// unreliable state may have captured a stale/partial snapshot that must never render), force a
-	/// full app reload on LocalDataReady transitions in both directions (sync completion and data
-	/// deletion) so the sticky data scope is re-decided — detection and the reload itself live in the
+	/// full app reload on LocalDataReady transitions (sync completion, data deletion, and failed
+	/// syncs) so the sticky data scope is re-decided — detection and the reload itself live in the
 	/// shared ScopeTransitionReloader registered below — keep the transition state visible when the
 	/// JS reload fails instead of ever exposing the stale snapshot, and use the server health probe
 	/// to decide between "render server data behind a banner" and "error panel" while local data is
@@ -203,6 +203,35 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 
 			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("stale local content must stop rendering immediately");
 			cut.Find(".data-readiness-reloading");
+		}
+
+		[Fact]
+		public async Task FailedSync_WhenMountedWithReadyData_ShouldForceReload_NeverExposePartialLocalContent()
+		{
+			_tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 1, 1));
+			await _syncState.InitializeAsync();
+
+			// Server reachable: without the transition reload, the guard's server banner would render
+			// the Local-pinned scope's now-empty/partial database behind it.
+			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+			var cut = RenderGuard();
+			cut.Find("[data-testid='protected-content']").Should().NotBeNull();
+
+			// A failed sync leaves an empty/partial database behind and downgrades readiness
+			// (SyncStateService.Fail): that is a readiness transition too — the app must reload so
+			// the sticky scope is re-decided instead of serving partial local data behind the banner.
+			_syncState.StartSync("Syncing...");
+			_syncState.Fail("sync exploded");
+
+			cut.WaitForAssertion(() =>
+			{
+				_jsRuntime.Verify(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()), Times.Once);
+			});
+
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("partial local content must never render after a failed sync");
+			cut.Find(".data-readiness-reloading");
+			cut.FindAll(".data-readiness-server-banner").Should().BeEmpty("the banner must not claim server data over local content");
 		}
 
 		[Fact]

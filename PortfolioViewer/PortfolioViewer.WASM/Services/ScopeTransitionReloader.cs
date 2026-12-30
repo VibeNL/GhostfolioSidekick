@@ -35,8 +35,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 		/// <summary>
 		/// True when local data was ready at mount. A later transition to not-ready (local data
-		/// deleted) must reload the app as well: the sticky IDataScopeSelector would otherwise stay
-		/// pinned to the now-empty local database while gated pages advertise server data.
+		/// deleted, or a failed sync leaving an empty/partial database) must reload the app as well:
+		/// the sticky IDataScopeSelector would otherwise stay pinned to the now-empty local database
+		/// while gated pages advertise server data.
 		/// </summary>
 		private bool mountedWithLocalDataReady;
 
@@ -61,14 +62,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 		/// <summary>
 		/// Records the readiness baseline at mount. Both flags are consumed once a transition has
-		/// been handled, so each transition forces exactly one reload and a new sync run supersedes
-		/// any pending reload state.
+		/// been handled, so each transition forces exactly one reload. A pending <see cref="AwaitingReload"/>
+		/// is deliberately NOT cleared here: supersession on a new sync run is handled in
+		/// <see cref="OnSyncStateChanged"/>, and clearing it on mount would drop the refreshing-state
+		/// protection of a failed/in-flight reload as soon as the user navigates.
 		/// </summary>
 		public void CaptureBaseline()
 		{
 			mountedWhileUnreliable = syncState.IsSyncing || !syncState.LocalDataReady;
 			mountedWithLocalDataReady = syncState.LocalDataReady;
-			AwaitingReload = false;
 		}
 
 		private void OnSyncStateChanged()
@@ -84,9 +86,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 			// Both readiness transitions flip the source the sticky IDataScopeSelector pinned to at
 			// startup, so both require the app-wide reload:
 			//  - sync completed while the app mounted unreliably → re-decide to Local;
-			//  - local data deleted while the app mounted ready → re-decide to Server (or gate).
+			//  - local data lost while the app mounted ready (deleted, or a failed sync left an
+			//    empty/partial database) → re-decide to Server (or the gate). A failed sync is a
+			//    transition too: Fail() downgrades readiness, and without the reload the Local-pinned
+			//    scope would keep serving the empty/partial database behind the server-data banner.
 			var syncCompletedNow = mountedWhileUnreliable && syncState.Phase == SyncPhase.Completed;
-			var readinessLostNow = mountedWithLocalDataReady && !syncState.LocalDataReady && syncState.Phase == SyncPhase.Idle;
+			var readinessLostNow = mountedWithLocalDataReady && !syncState.LocalDataReady &&
+				syncState.Phase is SyncPhase.Idle or SyncPhase.Failed;
 
 			if ((syncCompletedNow || readinessLostNow) && !AwaitingReload)
 			{

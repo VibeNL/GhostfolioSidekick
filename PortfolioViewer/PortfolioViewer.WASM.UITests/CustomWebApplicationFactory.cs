@@ -17,7 +17,8 @@ namespace PortfolioViewer.WASM.UITests
 	// https://danieldonbavand.com/2022/06/13/using-playwright-with-the-webapplicationfactory-to-test-a-blazor-application/
 	public class CustomWebApplicationFactory : WebApplicationFactory<GhostfolioSidekick.PortfolioViewer.ApiService.Program>
 	{
-		private static int _isInitiated;
+		private static readonly object PublishGate = new();
+		private static bool _wasmEnsured;
 
 		public const string TestAccessToken = "test-token-12345";
 		private IHost? _host;
@@ -26,10 +27,17 @@ namespace PortfolioViewer.WASM.UITests
 
 		public CustomWebApplicationFactory()
 		{
-			// Ensure WASM publish/copy target is executed (once per run; thread-safe for parallel collections).
-			if (Interlocked.Exchange(ref _isInitiated, 1) == 0)
+			// Ensure WASM publish/copy target is executed (once per run). Serialize rather than skip:
+			// later factories must WAIT for the first publish to finish — their Kestrel serves the same
+			// ApiService wwwroot, and starting while it is being deleted/recreated would serve missing
+			// _framework assets (404s) in the parallel collections.
+			lock (PublishGate)
 			{
-				EnsureWasmPublishedToApiStaticFiles();
+				if (!_wasmEnsured)
+				{
+					EnsureWasmPublishedToApiStaticFiles();
+					_wasmEnsured = true;
+				}
 			}
 
 			// Use a file-based SQLite database so EF Core migrations can be applied properly.
