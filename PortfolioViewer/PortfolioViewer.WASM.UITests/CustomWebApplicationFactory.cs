@@ -17,7 +17,7 @@ namespace PortfolioViewer.WASM.UITests
 	// https://danieldonbavand.com/2022/06/13/using-playwright-with-the-webapplicationfactory-to-test-a-blazor-application/
 	public class CustomWebApplicationFactory : WebApplicationFactory<GhostfolioSidekick.PortfolioViewer.ApiService.Program>
 	{
-		private static bool _isInitiated = false;
+		private static int _isInitiated;
 
 		public const string TestAccessToken = "test-token-12345";
 		private IHost? _host;
@@ -26,10 +26,9 @@ namespace PortfolioViewer.WASM.UITests
 
 		public CustomWebApplicationFactory()
 		{
-			if (!_isInitiated)
+			// Ensure WASM publish/copy target is executed (once per run; thread-safe for parallel collections).
+			if (Interlocked.Exchange(ref _isInitiated, 1) == 0)
 			{
-				_isInitiated = true;
-				// Ensure WASM publish/copy target is executed
 				EnsureWasmPublishedToApiStaticFiles();
 			}
 
@@ -43,9 +42,11 @@ namespace PortfolioViewer.WASM.UITests
 			_connection.Open();
 		}
 
-		// Cache the first Kestrel server address across instances to avoid per-test host restart
-		private static string? _cachedServerAddress;
-		private static readonly object _addressLock = new();
+		// Cache the Kestrel server address for THIS factory instance (each parallel collection gets its
+		// own factory + its own dynamic-port Kestrel, so the address must not be shared across instances —
+		// a static cache would point later collections at a disposed server).
+		private string? _cachedServerAddress;
+		private readonly object _addressLock = new();
 
 		public string ServerAddress
 		{

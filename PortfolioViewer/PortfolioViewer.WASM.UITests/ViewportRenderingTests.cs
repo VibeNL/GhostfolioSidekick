@@ -9,7 +9,7 @@ namespace PortfolioViewer.WASM.UITests;
 /// content wider than the viewport gets cut off-screen (see Dashboard_ShouldNotClipTablesAtMobileViewport for the
 /// original mobile regression).
 /// </summary>
-[Collection("WebApplicationFactory")]
+[Collection("UITests-Parallel-1")]
 public class ViewportRenderingTests(CustomWebApplicationFactory fixture, BrowserFixture browserFixture) : PlaywrightTestBase(fixture, browserFixture)
 {
 	// Every top-level authenticated route (pre-login /login excluded) — keep in sync with the @page directives / NavMenu.

@@ -7,8 +7,20 @@ namespace PortfolioViewer.WASM.UITests;
 /// </summary>
 public static class PlaywrightArtifactsCleanup
 {
+	private static int _cleanupDone;
+
+	/// <summary>
+	/// Cleans old Playwright artifacts (screenshots and videos) once per test run.
+	/// Safe to call from multiple collection fixtures running in parallel: only the first
+	/// caller performs the cleanup, the rest are no-ops (avoids racing directory deletes).
+	/// </summary>
 	public static void Cleanup()
 	{
+		if (Interlocked.Exchange(ref _cleanupDone, 1) != 0)
+		{
+			return;
+		}
+
 		var baseDir = Directory.GetCurrentDirectory();
 
 		CleanupDirectory(Path.Combine(baseDir, "playwright-screenshots"));

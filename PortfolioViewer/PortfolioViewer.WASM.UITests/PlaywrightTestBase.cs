@@ -148,11 +148,26 @@ public abstract class PlaywrightTestBase : IAsyncLifetime
 	}
 
 	/// <summary>
-	/// Performs login and optionally syncs data. Called by derived tests before their assertions.
-	/// Sync is skipped by default in test environments since data is already seeded in the database.
+	/// Performs login and syncs data. Called by derived tests before their assertions.
 	/// </summary>
 	protected async Task SetupAsync()
 	{
+		// Track the app-initiated reload (see SettleAppInitiatedReloadAsync). site.js assigns
+		// globalThis.forceBlazorReload after load, so intercept via a property trap: the init script
+		// runs before site.js on every document, the setter captures the real implementation and the
+		// getter hands out a wrapper that flags the request before performing it.
+		await Context!.AddInitScriptAsync(
+			"""
+			(() => {
+				let impl = null;
+				Object.defineProperty(globalThis, 'forceBlazorReload', {
+					configurable: true,
+					get() { return async () => { window.__blazorReloadPending = true; if (impl) { await impl(); } }; },
+					set(fn) { impl = fn; }
+				});
+			})();
+			""");
+
 		// Screenshot: Before login
 		await CaptureStepScreenshotAsync("01-before-login");
 
@@ -170,8 +185,47 @@ public abstract class PlaywrightTestBase : IAsyncLifetime
 		// Click sync and wait for completion (no magic timeouts)
 		await HomePage.ClickSyncAndWaitForCompletionAsync(ct: CancellationToken);
 
+		// The first sync completion triggers the app-wide readiness reload (correct production
+		// behaviour). Let it settle before the test navigates on.
+		await SettleAppInitiatedReloadAsync();
+
 		// Screenshot: After sync
 		await CaptureStepScreenshotAsync("04-after-sync");
+	}
+
+	/// <summary>
+	/// After the first sync completes, the app intentionally reloads itself so the data scope is
+	/// re-decided against the now-populated local database (DataReadinessGuard / Home transition).
+	/// Poll (bounded) for that reload and wait for the fresh document to load, so the test's
+	/// subsequent navigations cannot overlap with it — overlapping navigations fail Playwright with
+	/// "Navigation interrupted by another navigation" (the original CI race). If no reload happens
+	/// within the window (e.g. the app booted already-synced), simply proceed.
+	/// </summary>
+	private async Task SettleAppInitiatedReloadAsync()
+	{
+		var deadline = DateTime.UtcNow.AddSeconds(10);
+		while (DateTime.UtcNow < deadline)
+		{
+			CancellationToken.ThrowIfCancellationRequested();
+			try
+			{
+				var pending = await Page!.EvaluateAsync<bool>("() => window.__blazorReloadPending === true");
+				if (pending)
+				{
+					// The reload navigation is under way (or just finished): wait for the fresh document.
+					await Page!.WaitForLoadStateAsync(LoadState.Load, new PageWaitForLoadStateOptions { Timeout = 30_000 });
+					return;
+				}
+			}
+			catch (PlaywrightException)
+			{
+				// Execution context destroyed: the reload started mid-evaluation. Wait for the new document.
+				await Page!.WaitForLoadStateAsync(LoadState.Load, new PageWaitForLoadStateOptions { Timeout = 30_000 });
+				return;
+			}
+
+			await Task.Delay(250, CancellationToken);
+		}
 	}
 
 	public virtual async ValueTask DisposeAsync()
