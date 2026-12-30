@@ -19,6 +19,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 	/// <see cref="AwaitingReload"/>. The subscription happens in the constructor, i.e. before any
 	/// consumer resolves this service and subscribes its own OnChanged handler, so AwaitingReload
 	/// is always up to date when consumers re-render.
+	/// <para>
+	/// The baseline flags are one-shot per app instance: once a transition has fired, a later failed
+	/// sync cannot re-arm it. When the forced reload itself fails, the refreshing state stays visible
+	/// and a manual page reload (which restarts the app and re-decides everything) is the terminal
+	/// recovery; starting a new sync run also clears the pending state.
+	/// </para>
 	/// </summary>
 	public sealed class ScopeTransitionReloader
 	{

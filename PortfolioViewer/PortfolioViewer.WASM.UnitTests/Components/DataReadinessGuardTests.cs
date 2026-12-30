@@ -161,6 +161,29 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		}
 
 		[Fact]
+		public void RemountAfterFailedReload_ShouldKeepRefreshingState_BaselineMustNotClearAwaitingReload()
+		{
+			// After a failed reload, navigating mounts the guard again and CaptureBaseline() runs
+			// again. The baseline must NOT clear AwaitingReload: the refreshing-state protection has
+			// to survive navigation until a manual page reload (app restart) or a new sync run —
+			// otherwise a remount silently drops the protection over a failed-reload database.
+			_jsRuntime.Setup(js => js.InvokeAsync<IJSVoidResult>("forceBlazorReload", It.IsAny<object?[]?>()))
+				.ThrowsAsync(new InvalidOperationException("reload blocked"));
+
+			_syncState.StartSync("Syncing...");
+			var firstCut = RenderGuard();
+
+			_syncState.Complete(DateTime.UtcNow);
+			firstCut.WaitForAssertion(() => firstCut.Find(".data-readiness-reloading"));
+
+			// Simulate navigation: a fresh guard instance runs CaptureBaseline again.
+			var secondCut = RenderGuard();
+
+			secondCut.Find(".data-readiness-reloading");
+			secondCut.FindAll("[data-testid='protected-content']").Should().BeEmpty("the refreshing-state protection must survive a remount after a failed reload");
+		}
+
+		[Fact]
 		public void NewSync_AfterPendingReload_ShouldSupersedeReloadState_AndShowSyncingGate()
 		{
 			// The JS reload resolves without restarting the app (the loose mock returns immediately), so

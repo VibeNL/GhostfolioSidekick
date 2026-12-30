@@ -214,6 +214,8 @@ namespace PortfolioViewer.WASM.UITests
 				{
 					try { buildProc.Kill(entireProcessTree: true); } catch { /* best effort */ }
 					Console.WriteLine("[EnsureWasmPublishedToApiStaticFiles] WASM pre-build process timed out after 5 minutes and was killed.");
+					Console.WriteLine("[EnsureWasmPublishedToApiStaticFiles] stdout: " + stdOutTask.Result);
+					Console.WriteLine("[EnsureWasmPublishedToApiStaticFiles] stderr: " + stdErrTask.Result);
 				}
 				else
 				{
@@ -221,9 +223,11 @@ namespace PortfolioViewer.WASM.UITests
 					Console.WriteLine(stdErrTask.Result);
 				}
 			}
-			catch
+			catch (Exception ex)
 			{
-				// Build failure is non-fatal — proceed with whatever is in wwwroot
+				// Build failure is non-fatal — proceed with whatever is in wwwroot, but say why: a
+				// compile error here otherwise surfaces later only as mysterious UI-test 404s.
+				Console.WriteLine($"[EnsureWasmPublishedToApiStaticFiles] WASM pre-build failed ({ex.Message}); proceeding with existing wwwroot.");
 			}
 
 			var apiDebugWwwroot = Path.Combine(solutionDir, "PortfolioViewer", "PortfolioViewer.ApiService", "wwwroot");
