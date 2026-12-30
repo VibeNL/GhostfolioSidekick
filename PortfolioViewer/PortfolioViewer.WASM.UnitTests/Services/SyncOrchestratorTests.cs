@@ -118,24 +118,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public async Task StartSyncAsync_OnSuccess_RestoresReadiness_InvalidatedByTheDestructivePhase()
-		{
-			var tracking = new Mock<ISyncTrackingService>();
-			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
-			var syncState = new SyncStateService(tracking.Object);
-			await syncState.InitializeAsync();
-
-			var orchestrator = CreateOrchestrator(syncState, CompletingClient().Object, syncTrackingService: tracking.Object);
-
-			await orchestrator.StartSyncAsync();
-
-			syncState.LocalDataReady.Should().BeTrue("readiness is restored after the marker was re-persisted");
-			syncState.LastSyncCompletedAt.Should().NotBeNull();
-			tracking.Verify(t => t.SetLastSyncTimeAsync(It.IsAny<DateTime>()), Times.Once);
-			tracking.Verify(t => t.ClearSyncTimeAsync(), Times.Never, "a successful run keeps the persisted marker");
-		}
-
-		[Fact]
 		public async Task StartSyncAsync_WhenAlreadyRunning_IsSingleFlight()
 		{
 			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);

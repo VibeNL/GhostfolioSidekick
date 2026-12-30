@@ -2,6 +2,7 @@ using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 using Moq;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
@@ -35,6 +36,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 				tracking.Object,
 				Mock.Of<IServiceScopeFactory>(),
 				Mock.Of<ILogger<SyncOrchestrator>>()));
+
+			// DataReadinessGuard injects the shared transition reloader unconditionally; with ready
+			// data no transition occurs, but the service must resolve for the guard to mount.
+			services.AddSingleton(sp => new ScopeTransitionReloader(
+				syncState,
+				sp.GetRequiredService<IJSRuntime>(),
+				Mock.Of<ILogger<ScopeTransitionReloader>>()));
 		}
 	}
 }

@@ -70,6 +70,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Pages
 				_tracking.Object,
 				Mock.Of<IServiceScopeFactory>(),
 				Mock.Of<ILogger<SyncOrchestrator>>()));
+
+			// Home shares the readiness-transition reload invariant through the same service the
+			// DataReadinessGuard uses; it subscribes to _syncState on construction, before Home mounts.
+			Services.AddSingleton(_ => new ScopeTransitionReloader(
+				_syncState,
+				_jsRuntime.Object,
+				Mock.Of<ILogger<ScopeTransitionReloader>>()));
 		}
 
 		[Fact]

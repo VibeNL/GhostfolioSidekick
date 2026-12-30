@@ -38,13 +38,6 @@
                 </div>
             </div>
         }
-        else if (ShowSyncCompleted)
-        {
-            <div class="sync-status-indicator sync-status-success" role="status" title="Go to dashboard" @onclick="NavigateToHome">
-                <i class="bi bi-check-circle-fill text-success" aria-hidden="true"></i>
-                <span class="sync-status-text">Sync completed</span>
-            </div>
-        }
 
         @if (!SyncState.LocalDataReady && !SyncState.IsSyncing && !SyncState.BannerDismissed)
         {

@@ -93,6 +93,10 @@ public class Program
 		builder.Services.AddSingleton<SyncStateService>();
 		builder.Services.AddSingleton<SyncOrchestrator>();
 
+		// Single implementation of the readiness-transition → app-reload invariant, shared by
+		// DataReadinessGuard (gated pages) and Home's ungated sync path.
+		builder.Services.AddSingleton<ScopeTransitionReloader>();
+
 		// Register VersionService for DI
 		builder.Services.AddScoped<IVersionService, VersionService>();
 

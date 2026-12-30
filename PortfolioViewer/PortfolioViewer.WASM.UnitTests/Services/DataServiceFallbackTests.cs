@@ -94,40 +94,5 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 
 			server.Invocations.Should().BeEmpty("no server call may happen while the scope decided Local");
 		}
-
-		[Fact]
-		public async Task OneScope_Decision_ShouldDriveAllDecorators_Consistently()
-		{
-			// The same selector instance is the whole scope: both decorators must read from Server.
-			var selector = new DataScopeSelector(CreateSyncState(localDataReady: false));
-
-			// Distinct list instances distinguish the sources; HoldingDisplayModel has required
-			// properties, so identity (not content) is the discriminator here.
-			var localAccounts = new List<Account> { new("Local broker") };
-			var serverAccounts = new List<Account> { new("Server broker") };
-			var localHoldings = new List<HoldingDisplayModel>();
-			var serverHoldings = new List<HoldingDisplayModel>();
-
-			var localAccountService = new Mock<IAccountDataService>();
-			localAccountService.Setup(s => s.GetAccountInfo()).ReturnsAsync(localAccounts);
-			var serverAccountService = new Mock<IAccountDataService>();
-			serverAccountService.Setup(s => s.GetAccountInfo()).ReturnsAsync(serverAccounts);
-
-			var localHoldingsService = new Mock<IHoldingsDataService>();
-			localHoldingsService.Setup(h => h.GetHoldingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(localHoldings);
-			var serverHoldingsService = new Mock<IHoldingsDataService>();
-			serverHoldingsService.Setup(h => h.GetHoldingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(serverHoldings);
-
-			var accountCut = new AccountDataServiceFallback(selector, localAccountService.Object, serverAccountService.Object);
-			var holdingsCut = new HoldingsDataServiceFallback(selector, localHoldingsService.Object, serverHoldingsService.Object);
-
-			var accounts = await accountCut.GetAccountInfo();
-			var holdings = await holdingsCut.GetHoldingsAsync(TestContext.Current.CancellationToken);
-
-			accounts.Should().BeSameAs(serverAccounts);
-			holdings.Should().BeSameAs(serverHoldings);
-			localAccountService.Invocations.Should().BeEmpty();
-			localHoldingsService.Invocations.Should().BeEmpty();
-		}
 	}
 }

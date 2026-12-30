@@ -7,11 +7,11 @@ using Xunit;
 namespace PortfolioViewer.WASM.Data.UnitTests.Services
 {
 	/// <summary>
-	/// Pins the tax-report cache semantics. The API server registers this service SCOPED (ApiService
-	/// Program.cs) so the day-long validity never outlives a request — freshness there is bounded by the
-	/// 30s CachingAccountDataService decorator. These tests pin the per-instance isolation that the scoped
-	/// registration relies on, plus the store/invalidate behavior. The WASM client keeps the singleton
-	/// registration (per-app-lifetime caching is acceptable client-side).
+	/// Pins the tax-report cache store/invalidate behavior. The API server registers this service SCOPED
+	/// (ApiService Program.cs) so the day-long validity never outlives a request — freshness there is
+	/// bounded by the 30s CachingAccountDataService decorator; the scoped-registration guarantee is pinned
+	/// by ServerDataSurfaceRegistrationTests.TaxReportCacheService_IsRegisteredScoped. The WASM client
+	/// keeps the singleton registration (per-app-lifetime caching is acceptable client-side).
 	/// </summary>
 	public class TaxReportCacheServiceTests
 	{
@@ -49,21 +49,6 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 
 			cut.IsValid.Should().BeFalse();
 			cut.CachedResult.Should().BeNull();
-		}
-
-		[Fact]
-		public void SeparateInstances_DoNotShareState()
-		{
-			// The server registers the cache SCOPED: two scopes must not see each other's entries, so a
-			// day-old result can never leak across requests (freshness is then bounded by the 30s
-			// CachingAccountDataService decorator's IMemoryCache entry).
-			var scopeOne = new TaxReportCacheService();
-			var scopeTwo = new TaxReportCacheService();
-			scopeOne.Store([Row()]);
-
-			scopeOne.IsValid.Should().BeTrue();
-			scopeTwo.IsValid.Should().BeFalse();
-			scopeTwo.CachedResult.Should().BeNull();
 		}
 	}
 }

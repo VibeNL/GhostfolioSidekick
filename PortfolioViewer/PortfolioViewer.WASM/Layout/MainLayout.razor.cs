@@ -12,10 +12,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 		[Inject] private SyncStateService SyncState { get; set; } = default!;
 		[Inject] private SyncOrchestrator SyncOrchestrator { get; set; } = default!;
 
-		private bool ShowSyncCompleted;
-		private DateTime _lastSeenCompletion;
-		private Timer? _completionFlashTimer;
-
 		protected FilterState FilterStateInstance { get; set; } = new();
 		private List<string>? _cachedTransactionTypes;
 
@@ -58,20 +54,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 		{
 			_ = InvokeAsync(() =>
 			{
-				// Briefly flash "Sync completed" after a successful run.
-				var completedAt = SyncState.LastSyncCompletedAt;
-				if (SyncState.Phase == SyncPhase.Completed && completedAt.HasValue && completedAt != _lastSeenCompletion)
-				{
-					_lastSeenCompletion = completedAt.Value;
-					ShowSyncCompleted = true;
-					_completionFlashTimer?.Dispose();
-					_completionFlashTimer = new Timer(state => _ = InvokeAsync(() =>
-					{
-						ShowSyncCompleted = false;
-						StateHasChanged();
-					}), null, TimeSpan.FromSeconds(4), Timeout.InfiniteTimeSpan);
-				}
-
 				StateHasChanged();
 			});
 		}
@@ -125,7 +107,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 		{
 			Navigation.LocationChanged -= OnLocationChanged;
 			SyncState.OnChanged -= OnSyncStateChanged;
-			_completionFlashTimer?.Dispose();
 		}
 	}
 }

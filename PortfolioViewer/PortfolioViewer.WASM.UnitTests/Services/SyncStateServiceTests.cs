@@ -135,58 +135,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
-		public async Task BeginDestructiveSync_InvalidatesReadiness_BeforeTheDestructiveWrites()
-		{
-			var tracking = new Mock<ISyncTrackingService>();
-			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
-			var service = CreateService(tracking.Object);
-			await service.InitializeAsync();
-			service.LocalDataReady.Should().BeTrue();
-
-			var raised = 0;
-			service.OnChanged += () => raised++;
-
-			service.BeginDestructiveSync();
-
-			service.LocalDataReady.Should().BeFalse("readiness must be invalidated before the tables are cleared");
-			raised.Should().Be(1, "subscribers (guards, Home) must react to the invalidation");
-			tracking.Verify(t => t.ClearSyncTimeAsync(), Times.Never,
-				"the persisted marker is the partial-sync cursor for the run; it is only removed on failure");
-		}
-
-		[Fact]
-		public void BeginDestructiveSync_WhenAlreadyNotReady_RaisesNothing()
-		{
-			var service = CreateService();
-			var raised = 0;
-			service.OnChanged += () => raised++;
-
-			service.BeginDestructiveSync();
-
-			service.LocalDataReady.Should().BeFalse();
-			raised.Should().Be(0, "no state actually changed: no redundant render");
-		}
-
-		[Fact]
-		public async Task Complete_AfterBeginDestructiveSync_RestoresReadiness()
-		{
-			var tracking = new Mock<ISyncTrackingService>();
-			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
-			var service = CreateService(tracking.Object);
-			await service.InitializeAsync();
-
-			service.StartSync("Starting sync...");
-			service.BeginDestructiveSync();
-			service.LocalDataReady.Should().BeFalse();
-
-			var completedAt = new DateTime(2026, 12, 21, 9, 0, 0);
-			service.Complete(completedAt);
-
-			service.LocalDataReady.Should().BeTrue("readiness is restored only after the run persisted successfully");
-			service.LastSyncCompletedAt.Should().Be(completedAt);
-		}
-
-		[Fact]
 		public void Fail_StoresError_AndDowngradesLocalDataReady()
 		{
 			var service = CreateService();

@@ -87,12 +87,6 @@ main {
     width: 100%;
 }
 
-.sync-status-success {
-    flex-direction: row;
-    align-items: center;
-    gap: 0.5rem;
-}
-
 .sync-banner {
     position: fixed;
     bottom: 1.5rem;

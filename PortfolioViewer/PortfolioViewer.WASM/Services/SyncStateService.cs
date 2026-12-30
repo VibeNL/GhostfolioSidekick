@@ -101,36 +101,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 		}
 
 		/// <summary>
-		/// Invalidates local-data readiness BEFORE the destructive write phase of a sync run: a full
-		/// sync clears the SQLite tables before inserting replacement chunks and a partial sync deletes
-		/// rows since the last sync, so a failure midway can leave an empty or partially repopulated
-		/// database. While <see cref="IsSyncing"/> is true the readiness guards render their
-		/// "Syncing..." state; <see cref="Complete"/> restores readiness only after the caller has
-		/// re-persisted the last-sync marker (SyncOrchestrator persists it before calling Complete),
-		/// and <see cref="Fail"/> keeps readiness downgraded so the guards show the not-synced gate
-		/// (or the server banner) instead of exposing partial data.
-		/// The persisted 'lastSyncTime' marker is deliberately NOT removed here: PortfolioClient reads
-		/// it at run time to decide whether a partial sync is possible, so removing it up front would
-		/// force every quick sync into a full sync. The marker is removed on failure instead (the
-		/// orchestrator clears it before calling Fail), so a restart can never advertise readiness for
-		/// a database that a failed run left empty or partial.
-		/// </summary>
-		public void BeginDestructiveSync()
-		{
-			bool changed;
-			lock (syncRoot)
-			{
-				changed = LocalDataReady;
-				LocalDataReady = false;
-			}
-
-			if (changed)
-			{
-				RaiseChangedImmediate();
-			}
-		}
-
-		/// <summary>
 		/// Reports sync progress. State is updated synchronously; the OnChanged event is coalesced
 		/// so at most ~4 notifications per second reach subscribers.
 		/// </summary>
@@ -183,10 +153,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 		/// <summary>
 		/// Records a failed run. A sync may have cleared or only partially repopulated the local
-		/// tables before failing, so readiness is downgraded here (defensively — the orchestrator
-		/// invalidates it via <see cref="BeginDestructiveSync"/> before the destructive writes and
-		/// removes the persisted marker before this call): the readiness guards must show the
-		/// not-synced gate (or the server banner) instead of exposing an empty or partial database.
+		/// tables before failing, so readiness is downgraded here and the persisted marker is removed
+		/// before this call (SyncOrchestrator clears it in its catch block): the readiness guards must
+		/// show the not-synced gate (or the server banner) instead of exposing an empty or partial
+		/// database.
 		/// </summary>
 		public void Fail(string error)
 		{

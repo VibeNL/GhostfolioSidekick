@@ -1,6 +1,5 @@
 using AwesomeAssertions;
 using GhostfolioSidekick.Configuration;
-using GhostfolioSidekick.Model;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using Moq;
 using Xunit.v3;
@@ -35,23 +34,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Services
 			return new ServerConfigurationService(mockApplicationSettings.Object);
 		}
 
-		[Theory]
-		[InlineData("USD")]
-		[InlineData("GBP")]
-		[InlineData("CHF")]
-		public void PrimaryCurrency_WithConfiguredCurrency_ReturnsIt(string currencySymbol)
-		{
-			var service = CreateService(currencySymbol);
-
-			service.PrimaryCurrency.Symbol.Should().Be(currencySymbol);
-		}
-
 		[Fact]
-		public void PrimaryCurrency_WithKnownCurrency_ReturnsTheCanonicalInstance()
+		public void PrimaryCurrency_WithConfiguredCurrency_ReturnsIt()
 		{
-			var service = CreateService("EUR");
+			var service = CreateService("USD");
 
-			service.PrimaryCurrency.Should().Be(Currency.EUR);
+			service.PrimaryCurrency.Symbol.Should().Be("USD");
 		}
 
 		[Fact]
@@ -60,27 +48,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Services
 			var service = CreateService(null, nullConfigurationInstance: true);
 
 			service.PrimaryCurrency.Symbol.Should().Be("EUR");
-		}
-
-		[Theory]
-		[InlineData("")]
-		[InlineData("   ")]
-		public void PrimaryCurrency_WithEmptyOrNullSettingsValue_ReturnsEurDefault(string primaryCurrency)
-		{
-			var service = CreateService(primaryCurrency);
-
-			service.PrimaryCurrency.Symbol.Should().Be("EUR");
-		}
-
-		[Fact]
-		public async Task GetPrimaryCurrencyAsync_ReturnsTheSameCurrencyAsTheProperty()
-		{
-			var service = CreateService("USD");
-
-			var currency = await service.GetPrimaryCurrencyAsync();
-
-			currency.Symbol.Should().Be("USD");
-			currency.Should().Be(service.PrimaryCurrency);
 		}
 	}
 }

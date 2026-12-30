@@ -36,14 +36,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 
 				try
 				{
-					// A sync run rewrites the local database (a full sync clears the tables before
-					// inserting replacement chunks; a partial sync deletes rows since the last sync).
-					// Invalidate readiness BEFORE those destructive writes so a failure midway cannot
-					// leave the readiness guards advertising an empty or partial database. The
-					// persisted marker is kept for the run's partial-sync decision and re-established
-					// on success; it is removed on failure (see the catch block).
-					syncStateService.BeginDestructiveSync();
-
 					var wakeLockRequested = await wakeLockService.RequestWakeLockAsync();
 					syncStateService.SetWakeLockActive(wakeLockRequested);
 

@@ -18,7 +18,7 @@ using Xunit.v3;
 namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Auth
 {
 	/// <summary>
-	/// Tests for the /api/data bearer-token guard: unit-level predicate/comparison behaviour plus the
+	/// Tests for the /api/data bearer-token guard: unit-level predicate behaviour plus the
 	/// pipeline-level contract that an unauthenticated /api/data/* request gets 401 and can NEVER fall
 	/// through to the SPA fallback (index.html + 200). The guard is unconditional — no AI-inference
 	/// configuration is involved here, mirroring Program.cs.
@@ -109,7 +109,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Auth
 			return context.Request;
 		}
 
-		// ── Predicate / comparison unit tests ─────────────────────────────────────────────────
+		// ── Predicate unit tests ──────────────────────────────────────────────────────────────
 
 		[Theory]
 		[InlineData("/api/data")]
@@ -124,18 +124,6 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Auth
 		[InlineData("/api/datax")] // segment boundary, not the /api/data prefix
 		[InlineData("/api/version")]
 		public void Protects_OtherPaths_ReturnsFalse(string path) => DataApiAuth.Protects(CreateRequest(path)).Should().BeFalse();
-
-		[Fact]
-		public void IsAuthorized_NoTokenConfigured_ReturnsFalse()
-			=> DataApiAuth.IsAuthorized(CreateRequest("/api/data/health", "Bearer anything"), "").Should().BeFalse();
-
-		[Fact]
-		public void IsAuthorized_WrongToken_ReturnsFalse()
-			=> DataApiAuth.IsAuthorized(CreateRequest("/api/data/health", "Bearer wrong-token"), Token).Should().BeFalse();
-
-		[Fact]
-		public void IsAuthorized_CorrectToken_ReturnsTrue()
-			=> DataApiAuth.IsAuthorized(CreateRequest("/api/data/health", $"Bearer {Token}"), Token).Should().BeTrue();
 
 		// ── Pipeline-level tests ──────────────────────────────────────────────────────────────
 

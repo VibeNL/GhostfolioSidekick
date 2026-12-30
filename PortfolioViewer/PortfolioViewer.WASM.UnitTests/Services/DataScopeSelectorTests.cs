@@ -11,8 +11,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 	/// NOT change it — mid-scope flips would mix local and server rows (the forbidden partial-data failure).
 	/// Design note: the selector deliberately stays sticky; LocalDataReady transitions in BOTH directions
 	/// (sync completion, data deletion) instead force an app-wide reload (forceBlazorReload) — triggered
-	/// by DataReadinessGuard for gated pages and by Home's ungated sync path — so the new app instance
-	/// re-decides the scope (to Local after a sync, to Server/the gate after a deletion).
+	/// by the shared ScopeTransitionReloader used by DataReadinessGuard for gated pages and by Home's
+	/// ungated sync path — so the new app instance re-decides the scope (to Local after a sync, to
+	/// Server/the gate after a deletion).
 	/// </summary>
 	public class DataScopeSelectorTests
 	{
