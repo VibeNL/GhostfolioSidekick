@@ -229,6 +229,40 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Services
 		}
 
 		[Fact]
+		public async Task GetEntityData_PageSizeIsClampedToMaxPageSize()
+		{
+			using var db = new TestDb();
+			var ctx = db.Context;
+
+			using (var cmd = db.Connection.CreateCommand())
+			{
+				cmd.CommandText = "CREATE TABLE many (id INTEGER PRIMARY KEY, name TEXT);";
+				await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+
+				// 50,001 rows — more than the server-side MaxPageSize ceiling (50,000).
+				cmd.CommandText = """
+					WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50001)
+					INSERT INTO many (name) SELECT 'row-' || x FROM cnt;
+					""";
+				await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+			}
+
+			var logger = new Mock<ILogger<SyncGrpcService>>().Object;
+			var service = new SyncGrpcService(ctx, logger, _cache);
+
+			var writer = new TestServerStreamWriter<GetEntityDataResponse>();
+			var req = new GetEntityDataRequest { Entity = "many", Page = 1, PageSize = int.MaxValue };
+			await service.GetEntityData(req, writer, new FakeServerCallContext());
+
+			var resp = Assert.Single(writer.Written);
+
+			// The oversized page size must be clamped to the ceiling, and HasMore must stay true
+			// (the 50,001st row lives on the next page) — the clamp must not silently truncate.
+			Assert.Equal(50_000, resp.Records.Count);
+			Assert.True(resp.HasMore);
+		}
+
+		[Fact]
 		public async Task GetEntityData_InvalidPage_ThrowsRpcException()
 		{
 			using var db = new TestDb();

@@ -48,6 +48,36 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 		}
 
 		[Fact]
+		public async Task RunInPragmaWindowAsync_ShouldRestoreDefaults_WhenWorkThrows()
+		{
+			// Arrange — a real in-memory SQLite database behind the client.
+			await using var context = new DatabaseContext(_contextOptions);
+			using var client = CreateClient(context);
+
+			// Act — the work throws mid-window.
+			await Assert.ThrowsAsync<InvalidOperationException>(() => client.RunInPragmaWindowAsync(
+				context,
+				() => throw new InvalidOperationException("sync failed mid-window"),
+				CancellationToken.None,
+				fullSync: true));
+
+			// Assert — the finally block restored the unsafe pragmas to their defaults even though
+			// the work threw (pooled connections would otherwise leak the state into later syncs).
+			var connection = context.Database.GetDbConnection();
+			if (connection.State != System.Data.ConnectionState.Open)
+			{
+				await connection.OpenAsync(TestContext.Current.CancellationToken);
+			}
+
+			using var cmd = connection.CreateCommand();
+			cmd.CommandText = "PRAGMA foreign_keys;";
+			Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()!));
+
+			cmd.CommandText = "PRAGMA synchronous;";
+			Assert.Equal(2L, Convert.ToInt64(cmd.ExecuteScalar()!)); // FULL
+		}
+
+		[Fact]
 		public void EnsureTableIsKnown_ShouldAcceptModelTables_AndRejectUnknownNames()
 		{
 			// Arrange — build the EF model's table-name whitelist (no database access needed).

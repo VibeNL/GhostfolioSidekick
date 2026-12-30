@@ -619,32 +619,33 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 		/// <summary>
 	/// Runs <paramref name="work"/> inside a SQLite performance pragma window. The perf pragmas are
-	/// set before the work and the defaults are restored in a finally block, so a failed (or
-	/// cancelled) sync never leaves constraints off, synchronous=OFF, or an exclusive lock behind:
-	/// Microsoft.Data.Sqlite pools connections and connection-level pragmas persist on pooled
-	/// connections, so unsafe state would leak into later syncs on the same connection. Restoration
-	/// failures are logged, never thrown — they must not mask the original exception.
+	/// set INSIDE the try and the defaults are restored in the finally block, so neither a failed
+	/// setup (e.g. locking_mode=EXCLUSIVE hitting "database is locked") nor a failed work run ever
+	/// leaves constraints off, synchronous=OFF, or an exclusive lock behind: Microsoft.Data.Sqlite
+	/// pools connections and connection-level pragmas persist on pooled connections, so unsafe state
+	/// would leak into later syncs on the same connection. Restoration is idempotent and its failures
+	/// are logged, never thrown — they must not mask the original exception.
 	/// </summary>
-	private async Task RunInPragmaWindowAsync(
+	internal async Task RunInPragmaWindowAsync(
 		DatabaseContext databaseContext,
 		Func<Task> work,
 		CancellationToken cancellationToken,
 		bool fullSync = false)
 	{
-		await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-		await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-		await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-
-		if (fullSync)
-		{
-			await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
-			await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
-		}
-
 		try
 		{
+			await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
+			await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
+			await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
+
+			if (fullSync)
+			{
+				await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
+				await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
+				await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
+				await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
+			}
+
 			await work();
 		}
 		finally
