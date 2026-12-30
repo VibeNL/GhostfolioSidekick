@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using GhostfolioSidekick.Model;
+using GhostfolioSidekick.Model.Accounts;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Models;
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
@@ -150,6 +151,31 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Services
 			inner.Verify(
 				x => x.GetHoldingPriceHistoryBulkAsync(It.IsAny<IEnumerable<string>>(), start, end, It.IsAny<CancellationToken>()),
 				Times.Once);
+		}
+
+		[Fact]
+		public async Task CachingAccountDataService_PassthroughMethods_DelegateToInner()
+		{
+			// The cheap methods are pass-throughs (only value history and the tax report are cached).
+			var inner = new Mock<IAccountDataService>();
+			var accounts = new List<Account> { new("Broker") };
+			_ = inner.Setup(x => x.GetAccountInfo()).ReturnsAsync(accounts);
+			_ = inner.Setup(x => x.GetAccountByIdAsync(7)).ReturnsAsync(accounts[0]);
+			_ = inner.Setup(x => x.GetMinDateAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new DateOnly(2020, 1, 1));
+			_ = inner.Setup(x => x.GetAccountsAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(accounts);
+			_ = inner.Setup(x => x.GetSymbolProfilesAsync(It.IsAny<int?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new List<string> { "MSFT" });
+			var service = new CachingAccountDataService(inner.Object, _cache);
+
+			(await service.GetAccountInfo()).Should().BeSameAs(accounts);
+			(await service.GetAccountByIdAsync(7)).Should().BeSameAs(accounts[0]);
+			(await service.GetMinDateAsync(TestContext.Current.CancellationToken)).Should().Be(new DateOnly(2020, 1, 1));
+			(await service.GetAccountsAsync("MSFT", TestContext.Current.CancellationToken)).Should().BeSameAs(accounts);
+			(await service.GetSymbolProfilesAsync(null, TestContext.Current.CancellationToken)).Should().BeEquivalentTo(["MSFT"]);
+
+			inner.Verify(x => x.GetAccountInfo(), Times.Once);
+			inner.Verify(x => x.GetAccountByIdAsync(7), Times.Once);
+			inner.Verify(x => x.GetAccountsAsync("MSFT", It.IsAny<CancellationToken>()), Times.Once);
+			inner.Verify(x => x.GetSymbolProfilesAsync(null, It.IsAny<CancellationToken>()), Times.Once);
 		}
 	}
 }

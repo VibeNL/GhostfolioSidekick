@@ -140,5 +140,24 @@ namespace GhostfolioSidekick.Tools.TestUtilities.UnitTests
 			Assert.Equal(2, calls);
 			Assert.Equal("failure 2", ex.Message);
 		}
+
+		[Fact]
+		public void DefaultMaxAttemptsEffective_HonorsEnvOverride()
+		{
+			var previous = Environment.GetEnvironmentVariable("GHOSTFOLIO_TEST_RETRY_ATTEMPTS");
+			try
+			{
+				Environment.SetEnvironmentVariable("GHOSTFOLIO_TEST_RETRY_ATTEMPTS", "2");
+				Assert.Equal(2, TestRetry.DefaultMaxAttemptsEffective);
+
+				// Invalid values fall back to the default.
+				Environment.SetEnvironmentVariable("GHOSTFOLIO_TEST_RETRY_ATTEMPTS", "not-a-number");
+				Assert.Equal(TestRetry.DefaultMaxAttempts, TestRetry.DefaultMaxAttemptsEffective);
+			}
+			finally
+			{
+				Environment.SetEnvironmentVariable("GHOSTFOLIO_TEST_RETRY_ATTEMPTS", previous);
+			}
+		}
 	}
 }

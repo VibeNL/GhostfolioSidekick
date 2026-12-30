@@ -215,5 +215,23 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			service.ScreenWakeLockActive.Should().BeFalse();
 			raised.Should().Be(2);
 		}
+
+		[Fact]
+		public async Task Dispose_StopsPendingNotifications()
+		{
+			var service = CreateService();
+			var raised = 0;
+			service.OnChanged += () => raised++;
+
+			service.StartSync("Starting sync...");
+			service.ReportProgress("Downloading...", 50);
+			var raisedBefore = raised;
+
+			service.Dispose();
+
+			// Wait beyond the coalescing window: no further notifications may reach subscribers.
+			await Task.Delay(400, TestContext.Current.CancellationToken);
+			raised.Should().Be(raisedBefore, "a disposed service must not raise further notifications");
+		}
 	}
 }

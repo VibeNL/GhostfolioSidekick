@@ -75,5 +75,49 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			await Task.Delay(500, TestContext.Current.CancellationToken);
 			Assert.Equal(1, Volatile.Read(ref renderCount));
 		}
+
+		[Fact]
+		public void Report_AfterDispose_ShouldNotRender()
+		{
+			// Arrange
+			var renderCount = 0;
+			var throttler = new ProgressRenderThrottler(() =>
+			{
+				Interlocked.Increment(ref renderCount);
+				return Task.CompletedTask;
+			});
+
+			// Act
+			throttler.Dispose();
+			throttler.Report();
+
+			// Assert - a disposed throttler must never render
+			Assert.Equal(0, Volatile.Read(ref renderCount));
+		}
+
+		[Fact]
+		public void Report_ShouldSwallowRenderCallbackExceptions()
+		{
+			// Arrange
+			var renderCount = 0;
+
+			// Act & Assert - both callbacks throw synchronously; Report must not propagate either.
+			using var disposedRenderer = new ProgressRenderThrottler(() =>
+			{
+				Interlocked.Increment(ref renderCount);
+				throw new ObjectDisposedException("renderer");
+			});
+			disposedRenderer.Report();
+
+			using var brokenRenderer = new ProgressRenderThrottler(() =>
+			{
+				Interlocked.Increment(ref renderCount);
+				throw new InvalidOperationException("render boom");
+			});
+			brokenRenderer.Report();
+
+			// Assert - both callbacks ran and their exceptions were swallowed (no propagation).
+			Assert.Equal(2, Volatile.Read(ref renderCount));
+		}
 	}
 }

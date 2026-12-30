@@ -144,6 +144,35 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		}
 
 		[Fact]
+		public async Task StartSyncAsync_ProgressReports_AreForwardedToSyncState()
+		{
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			IProgress<(string action, int progress)>? capturedProgress = null;
+			var client = new Mock<ISyncClient>();
+			client
+				.Setup(c => c.SyncPortfolio(It.IsAny<IProgress<(string action, int progress)>>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+				.Callback<IProgress<(string action, int progress)>, bool, CancellationToken>((p, _, _) => capturedProgress = p)
+				.Returns(Task.CompletedTask);
+			var orchestrator = CreateOrchestrator(syncState, client.Object);
+
+			await orchestrator.StartSyncAsync();
+
+			capturedProgress.Should().NotBeNull("the orchestrator must hand its progress reporter to the sync client");
+			capturedProgress!.Report(("Downloading...", 42));
+
+			// Progress<T> may marshal the callback through the captured SynchronizationContext,
+			// so give it a moment to arrive before asserting on the state.
+			var deadline = DateTime.UtcNow.AddSeconds(2);
+			while (syncState.CurrentAction != "Downloading..." && DateTime.UtcNow < deadline)
+			{
+				await Task.Delay(25, TestContext.Current.CancellationToken);
+			}
+
+			syncState.CurrentAction.Should().Be("Downloading...");
+			syncState.ProgressPercent.Should().Be(42);
+		}
+
+		[Fact]
 		public async Task StartSyncAsync_ReleasesWakeLock_AndClearsWakeLockState()
 		{
 			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
