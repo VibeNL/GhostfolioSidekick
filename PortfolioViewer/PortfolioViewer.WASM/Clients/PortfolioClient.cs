@@ -442,7 +442,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				// completes via cancellation instead of being disposed mid-flight (which would throw
 				// NotSupportedException and mask the original error). Only cancellation/secondary faults are
 				// swallowed; the original exception below still propagates via 'throw'.
-				fetchCts.Cancel();
+				await fetchCts.CancelAsync();
 
 				try
 				{

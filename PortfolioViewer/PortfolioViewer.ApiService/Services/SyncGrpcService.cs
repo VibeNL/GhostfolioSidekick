@@ -89,7 +89,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 
 						// Identifier quoting is hardening only: table/date-column names come from the
 						// local schema discovery (trusted), not from client input.
-						command.CommandText = $"SELECT MAX(\"{dateColumn}\") FROM \"{tableName}\"";
+						command.CommandText = $"SELECT MAX(\"{dateColumn}\") FROM \"{tableName}\""; // NOSONAR - dateColumn/tableName come from GetTablesWithDatesAsync (local schema discovery + fixed map), never from client input
 						var result = await command.ExecuteScalarAsync(context.CancellationToken);
 						if (result is not null and not DBNull)
 						{
