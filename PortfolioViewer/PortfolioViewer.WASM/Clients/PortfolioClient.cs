@@ -234,41 +234,37 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 				progress?.Report(($"Performing partial sync for {tablesToActuallySync.Count} tables since {sinceDateString}...", 10));
 
-				// Enable performance optimizations
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-
-				var totalProgress = 0;
-				var progressStep = 80 / tablesToActuallySync.Count; // Reserve 20% for cleanup
-
-				foreach (var (TableName, HasDateColumn, DoPartialSync) in tablesToActuallySync)
+				// The per-table sync runs inside a SQLite performance pragma window: the defaults are
+				// restored in a finally block even when a table sync fails (the catch below logs and
+				// returns false — unsafe pragmas must not survive on the pooled connection).
+				await RunInPragmaWindowAsync(databaseContext, async () =>
 				{
-					if (HasDateColumn && DoPartialSync)
-					{
-						progress?.Report(($"Syncing new data for table: {TableName}...", 10 + totalProgress));
-						// Delete existing data since the sync date to avoid duplicates
-						var deleteRecordsCount = await DeleteRecordsSinceDate(databaseContext, TableName, sinceDateString, cancellationToken);
-						logger.LogInformation("Deleted {RecordCount} existing records from {TableName} since {SinceDate}", deleteRecordsCount, TableName, sinceDateString);
-						// Sync new data with server-side currency conversion
-						await SyncTableDataSince(grpcClient, databaseContext, TableName, sinceDateString, cancellationToken);
-					}
-					else
-					{
-						progress?.Report(($"Syncing all data for table: {TableName}...", 10 + totalProgress));
-						// Clear all data for tables without date columns
-						var deleteSql = $"DELETE FROM {TableName}"; // NOSONAR - TableName comes from the local sqlite_master schema (self-managed EF migrations); server-provided names are whitelist-validated in the full-sync path
-						await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
-						// Sync all data for this table
-						await SyncTableDataFull(grpcClient, databaseContext, TableName, cancellationToken);
-					}
-					totalProgress += progressStep;
-				}
+					var totalProgress = 0;
+					var progressStep = 80 / tablesToActuallySync.Count; // Reserve 20% for cleanup
 
-				// Re-enable constraints and finalize
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
+					foreach (var (TableName, HasDateColumn, DoPartialSync) in tablesToActuallySync)
+					{
+						if (HasDateColumn && DoPartialSync)
+						{
+							progress?.Report(($"Syncing new data for table: {TableName}...", 10 + totalProgress));
+							// Delete existing data since the sync date to avoid duplicates
+							var deleteRecordsCount = await DeleteRecordsSinceDate(databaseContext, TableName, sinceDateString, cancellationToken);
+							logger.LogInformation("Deleted {RecordCount} existing records from {TableName} since {SinceDate}", deleteRecordsCount, TableName, sinceDateString);
+							// Sync new data with server-side currency conversion
+							await SyncTableDataSince(grpcClient, databaseContext, TableName, sinceDateString, cancellationToken);
+						}
+						else
+						{
+							progress?.Report(($"Syncing all data for table: {TableName}...", 10 + totalProgress));
+							// Clear all data for tables without date columns
+							var deleteSql = $"DELETE FROM {TableName}"; // NOSONAR - TableName comes from the local sqlite_master schema (self-managed EF migrations); server-provided names are whitelist-validated in the full-sync path
+							await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
+							// Sync all data for this table
+							await SyncTableDataFull(grpcClient, databaseContext, TableName, cancellationToken);
+						}
+						totalProgress += progressStep;
+					}
+				}, cancellationToken);
 
 				await sqlitePersistence.SaveChangesAsync();
 
@@ -563,74 +559,120 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 			await using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-			// Step 2: Clear Tables
-			// Disable contraints on DB
-			await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
-			await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
-
-			// Clear all non-ignored tables using LINQ
-			var tablesToClear = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
-				.Where(t => !TablesToIgnore.Contains(t.Name));
-
-			// Table names arrive from server sync metadata and are interpolated into dynamic SQL.
-			// Whitelist them against the local EF model's table names so only known tables are ever
-			// referenced (Sonar: dynamic-SQL/injection concern).
-			var knownTableNames = databaseContext.Model.GetEntityTypes()
-				.Select(entityType => entityType.GetTableName())
-				.OfType<string>()
-				.ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-			foreach (var table in tablesToClear)
+			// Steps 2-3 run inside a SQLite performance pragma window: RunInPragmaWindowAsync sets the
+			// perf pragmas and restores the defaults in a finally block, so a failed sync never leaves
+			// constraints off or an exclusive lock on the connection (Microsoft.Data.Sqlite pools
+			// connections and connection-level pragmas persist on pooled connections).
+			await RunInPragmaWindowAsync(databaseContext, async () =>
 			{
-				EnsureTableIsKnown(table.Name, knownTableNames);
-				progress?.Report(($"Clearing table: {table.Name} ({table.Count} rows)...", 0));
-				var deleteSql = $"DELETE FROM {table.Name}"; // NOSONAR - table.Name is whitelist-validated against the EF model above
-				await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
-			}
+				// Step 2: Clear all non-ignored tables using LINQ
+				var tablesToClear = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
+					.Where(t => !TablesToIgnore.Contains(t.Name));
 
-			// Step 3: Sync Data for Each Table with server-side currency conversion
-			var syncTables = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
-				.Where(t => !TablesToIgnore.Contains(t.Name))
-				.OrderBy(t => t.Name);
+				// Table names arrive from server sync metadata and are interpolated into dynamic SQL.
+				// Whitelist them against the local EF model's table names so only known tables are ever
+				// referenced (Sonar: dynamic-SQL/injection concern).
+				var knownTableNames = databaseContext.Model.GetEntityTypes()
+					.Select(entityType => entityType.GetTableName())
+					.OfType<string>()
+					.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-			foreach (var table in syncTables)
-			{
-				var totalWrittenTable = 0;
-				progress?.Report(($"Syncing data for table: {table.Name} ({table.Count} rows)...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+				foreach (var table in tablesToClear)
+				{
+					EnsureTableIsKnown(table.Name, knownTableNames);
+					progress?.Report(($"Clearing table: {table.Name} ({table.Count} rows)...", 0));
+					var deleteSql = $"DELETE FROM {table.Name}"; // NOSONAR - table.Name is whitelist-validated against the EF model above
+					await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
+				}
 
-				await SyncChunksWithPrefetchAsync(
-					FetchDataAsync(grpcClient, table.Name, cancellationToken),
-					async (dataChunk, ct) =>
-					{
-						progress?.Report(($"Inserting data into table: {table.Name} ({totalWrittenTable}/{table.Count})...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-						await InsertDataAsync(databaseContext, table.Name, dataChunk, ct);
-						totalWrittenTable += dataChunk.Count;
-						recordsWritten += dataChunk.Count;
-						progress?.Report(($"Inserted {totalWrittenTable}/{table.Count} records into table: {table.Name}...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-					},
-					cancellationToken);
+				// Step 3: Sync Data for Each Table with server-side currency conversion
+				var syncTables = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
+					.Where(t => !TablesToIgnore.Contains(t.Name))
+					.OrderBy(t => t.Name);
 
-				logger.LogInformation("Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records",
-					table.Name, totalWrittenTable, table.Count);
-			}
+				foreach (var table in syncTables)
+				{
+					var totalWrittenTable = 0;
+					progress?.Report(($"Syncing data for table: {table.Name} ({table.Count} rows)...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
 
-			// Step 4: Enable constraints on DB and finalize sync pragmas
-			await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", cancellationToken);
+					await SyncChunksWithPrefetchAsync(
+						FetchDataAsync(grpcClient, table.Name, cancellationToken),
+						async (dataChunk, ct) =>
+						{
+							progress?.Report(($"Inserting data into table: {table.Name} ({totalWrittenTable}/{table.Count})...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+							await InsertDataAsync(databaseContext, table.Name, dataChunk, ct);
+							totalWrittenTable += dataChunk.Count;
+							recordsWritten += dataChunk.Count;
+							progress?.Report(($"Inserted {totalWrittenTable}/{table.Count} records into table: {table.Name}...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+						},
+						cancellationToken);
+
+					logger.LogInformation("Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records",
+						table.Name, totalWrittenTable, table.Count);
+				}
+			}, cancellationToken, fullSync: true);
 
 			await sqlitePersistence.SaveChangesAsync();
 
 			progress?.Report(("Full sync completed successfully.", 100));
 		}
 
-		private SyncService.SyncServiceClient GetGrpcClient()
+		/// <summary>
+	/// Runs <paramref name="work"/> inside a SQLite performance pragma window. The perf pragmas are
+	/// set before the work and the defaults are restored in a finally block, so a failed (or
+	/// cancelled) sync never leaves constraints off, synchronous=OFF, or an exclusive lock behind:
+	/// Microsoft.Data.Sqlite pools connections and connection-level pragmas persist on pooled
+	/// connections, so unsafe state would leak into later syncs on the same connection. Restoration
+	/// failures are logged, never thrown — they must not mask the original exception.
+	/// </summary>
+	private async Task RunInPragmaWindowAsync(
+		DatabaseContext databaseContext,
+		Func<Task> work,
+		CancellationToken cancellationToken,
+		bool fullSync = false)
+	{
+		await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
+		await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
+		await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
+
+		if (fullSync)
+		{
+			await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
+			await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
+			await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
+			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
+		}
+
+		try
+		{
+			await work();
+		}
+		finally
+		{
+			// CancellationToken.None: restoration is best-effort cleanup and must still run when the
+			// caller cancelled the sync (a cancelled token would skip it and strand unsafe pragmas).
+			try
+			{
+				await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", CancellationToken.None);
+				await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", CancellationToken.None);
+				await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", CancellationToken.None);
+
+				if (fullSync)
+				{
+					await databaseContext.ExecutePragma("PRAGMA locking_mode=NORMAL;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA cache_size = -2000;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA temp_store =DEFAULT;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", CancellationToken.None);
+				}
+			}
+			catch (Exception ex)
+			{
+				logger.LogWarning(ex, "Failed to restore default SQLite pragmas after the sync pragma window");
+			}
+		}
+	}
+
+	private SyncService.SyncServiceClient GetGrpcClient()
 		{
 			if (_grpcClient != null)
 			{
@@ -996,35 +1038,31 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 				await using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-				// Enable performance optimizations
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
+				// The clear + sync run inside a SQLite performance pragma window: the defaults are
+				// restored in a finally block even when the sync fails (the catch below rethrows —
+				// unsafe pragmas must not survive on the pooled connection).
+				await RunInPragmaWindowAsync(databaseContext, async () =>
+				{
+					progress?.Report(($"Clearing existing data in table: {tableName}...", 20));
 
-				progress?.Report(($"Clearing existing data in table: {tableName}...", 20));
+					// Clear existing data for the table
+					var deleteSql = $"DELETE FROM {tableName}"; // NOSONAR - the only caller (TaskStatus) passes the hard-coded table name "TaskRuns"; no external input reaches this SQL
+					await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 
-				// Clear existing data for the table
-				var deleteSql = $"DELETE FROM {tableName}"; // NOSONAR - the only caller (TaskStatus) passes the hard-coded table name "TaskRuns"; no external input reaches this SQL
-				await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
+					progress?.Report(($"Fetching latest data for table: {tableName}...", 40));
 
-				progress?.Report(($"Fetching latest data for table: {tableName}...", 40));
+					// Sync all data for this table
+					await SyncChunksWithPrefetchAsync(
+						FetchDataAsync(grpcClient, tableName, cancellationToken),
+						async (dataChunk, ct) =>
+						{
+							progress?.Report(($"Inserting data into table: {tableName}...", 70));
+							await InsertDataAsync(databaseContext, tableName, dataChunk, ct);
+						},
+						cancellationToken);
 
-				// Sync all data for this table
-				await SyncChunksWithPrefetchAsync(
-					FetchDataAsync(grpcClient, tableName, cancellationToken),
-					async (dataChunk, ct) =>
-					{
-						progress?.Report(($"Inserting data into table: {tableName}...", 70));
-						await InsertDataAsync(databaseContext, tableName, dataChunk, ct);
-					},
-					cancellationToken);
-
-				progress?.Report(($"Finalizing sync for table: {tableName}...", 90));
-
-				// Re-enable constraints and finalize
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
+					progress?.Report(($"Finalizing sync for table: {tableName}...", 90));
+				}, cancellationToken);
 
 				await sqlitePersistence.SaveChangesAsync();
 

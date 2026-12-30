@@ -31,12 +31,16 @@ namespace PortfolioViewer.WASM.UITests
 			// later factories must WAIT for the first publish to finish — their Kestrel serves the same
 			// ApiService wwwroot, and starting while it is being deleted/recreated would serve missing
 			// _framework assets (404s) in the parallel collections.
+			// The gate is marked ATTEMPTED before running (not after): if the publish fails or times
+			// out, later collections must not each retry the full multi-minute build/publish — the
+			// first factory's exception surfaces the problem loudly, the others proceed with whatever
+			// wwwroot exists.
 			lock (PublishGate)
 			{
 				if (!_wasmEnsured)
 				{
-					EnsureWasmPublishedToApiStaticFiles();
 					_wasmEnsured = true;
+					EnsureWasmPublishedToApiStaticFiles();
 				}
 			}
 

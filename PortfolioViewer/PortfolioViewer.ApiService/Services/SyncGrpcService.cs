@@ -12,6 +12,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 		private readonly string[] _tablesToIgnore = ["sqlite_sequence", "__EFMigrationsHistory", "__EFMigrationsLock"];
 		private const string TablesWithDatesCacheKey = "TablesWithDates";
 
+		// Client-supplied page sizes are clamped to this ceiling: a buggy or malicious client must not
+		// be able to force a giant allocation with pageSize=int.MaxValue.
+		private const int MaxPageSize = 50_000;
+
 		public override async Task<GetTableNamesResponse> GetTableNames(GetTableNamesRequest request, ServerCallContext context)
 		{
 			try
@@ -82,7 +86,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 					try
 					{
 						using var command = connection.CreateCommand();
-						command.CommandText = $"SELECT MAX({dateColumn}) FROM {tableName}";
+
+						// Identifier quoting is hardening only: table/date-column names come from the
+						// local schema discovery (trusted), not from client input.
+						command.CommandText = $"SELECT MAX(\"{dateColumn}\") FROM \"{tableName}\"";
 						var result = await command.ExecuteScalarAsync(context.CancellationToken);
 						if (result is not null and not DBNull)
 						{
@@ -187,6 +194,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 		{
 			if (page <= 0 || pageSize <= 0)
 				throw new RpcException(new Status(StatusCode.InvalidArgument, "Page and pageSize must be greater than 0."));
+
+			pageSize = Math.Min(pageSize, MaxPageSize);
 
 			try
 			{
