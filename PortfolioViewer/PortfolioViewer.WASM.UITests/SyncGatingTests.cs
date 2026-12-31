@@ -7,44 +7,41 @@ namespace PortfolioViewer.WASM.UITests;
 /// <summary>
 /// Verifies the DataReadinessGuard gating: when the browser profile has no completed sync marker,
 /// data pages must never render partial/empty local portfolio data. If the server's data surface is
-/// reachable, live server data renders behind a banner; if it is not, the "not synced yet" gate with
-/// a Sync now action is shown instead.
+/// reachable, live server data renders silently (no data-source banner); if it is not, the
+/// "not synced yet" gate with a Sync now action is shown instead.
 /// </summary>
 [Collection("WebApplicationFactory")]
 public class SyncGatingTests(CustomWebApplicationFactory fixture, BrowserFixture browserFixture) : PlaywrightTestBase(fixture, browserFixture)
 {
 	[Fact]
-	public async Task DataPage_ShouldShowServerBanner_WhenLocalDataMissingAndServerReachable()
+	public async Task DataPage_ShouldShowServerData_Silently_WhenLocalDataMissingAndServerReachable()
 	{
-		Assert.True(await TestRetry.RunAsync(DataPage_ShouldShowServerBanner_WhenLocalDataMissingAndServerReachable_Runnable), "Test failed after all retry attempts.");
+		Assert.True(await TestRetry.RunAsync(DataPage_ShouldShowServerData_Silently_WhenLocalDataMissingAndServerReachable_Runnable), "Test failed after all retry attempts.");
 	}
 
-	private async Task DataPage_ShouldShowServerBanner_WhenLocalDataMissingAndServerReachable_Runnable()
+	private async Task DataPage_ShouldShowServerData_Silently_WhenLocalDataMissingAndServerReachable_Runnable()
 	{
 		await ClearSyncMarkerAndRestartAppAsync();
 
 		// Client-side navigate to a gated data page (keeps the same WASM runtime).
 		await NavigateToRouteAsync("/holdings");
 
-		// Server reachable: live server data renders behind the banner, never the not-synced gate.
-		var banner = await Page!.WaitForSelectorAsync(".data-readiness-server-banner", new PageWaitForSelectorOptions { Timeout = 20_000 });
-		Assert.NotNull(banner);
-
-		var bannerText = await banner.TextContentAsync() ?? string.Empty;
-		Assert.True(bannerText.Contains("Showing server data", StringComparison.OrdinalIgnoreCase),
-			$"The server-data banner should explain the source — banner text was: '{bannerText.Trim()}'.");
+		// The server-data banner was removed: no screen may display the "Showing server data" message.
+		var banner = await Page!.QuerySelectorAsync(".data-readiness-server-banner");
+		Assert.Null(banner);
 
 		// The not-synced gate must not render while the server provides data.
 		var gate = await Page.QuerySelectorAsync(".data-readiness-not-synced");
 		Assert.Null(gate);
 
-		// The server-data half must actually render: the UITest server DB is seeded, so the holdings
-		// page loads real server holdings and shows the portfolio overview — proving real server data
-		// (not just the banner) was served. In the test context the default treemap view skips the
-		// chart, so the overview header (rendered only once holdings load) is the reliable proof.
+		// The server-data half must actually render silently: the UITest server DB is seeded, so the
+		// holdings page loads real server holdings and shows the portfolio overview — proving real
+		// server data was served with no banner above it. In the test context the default treemap
+		// view skips the chart, so the overview header (rendered only once holdings load) is the
+		// reliable proof.
 		var overview = await Page!.WaitForSelectorAsync("h5:has-text('Portfolio Overview')", new PageWaitForSelectorOptions { Timeout = 20_000 });
 		Assert.NotNull(overview);
-		Assert.True(await overview.IsVisibleAsync(), "The server-backed portfolio overview should be visible behind the banner.");
+		Assert.True(await overview.IsVisibleAsync(), "The server-backed portfolio overview should be visible without any banner.");
 	}
 
 	[Fact]

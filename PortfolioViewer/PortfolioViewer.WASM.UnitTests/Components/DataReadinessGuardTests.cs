@@ -13,15 +13,17 @@ using Moq;
 namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 {
 	/// <summary>
-	/// Tests for the DataReadinessGuard: it must suppress child content until local data is
-	/// ready, keep it suppressed through the post-transition app reload (a page mounted during an
-	/// unreliable state may have captured a stale/partial snapshot that must never render), force a
-	/// full app reload on LocalDataReady transitions (sync completion, data deletion, and failed
-	/// syncs) so the sticky data scope is re-decided — detection and the reload itself live in the
-	/// shared ScopeTransitionReloader registered below — keep the transition state visible when the
-	/// JS reload fails instead of ever exposing the stale snapshot, and use the server health probe
-	/// to decide between "render server data behind a banner" and "error panel" while local data is
-	/// not ready.
+	/// Tests for the DataReadinessGuard: it must keep local content suppressed while local data is
+	/// not ready (unless the server fallback serves it silently — no banner), keep content suppressed
+	/// through the post-transition app reload (a page mounted during an unreliable state may have
+	/// captured a stale/partial snapshot that must never render), force a full app reload on
+	/// LocalDataReady transitions (sync completion, data deletion, and failed syncs) so the sticky
+	/// data scope is re-decided — detection and the reload itself live in the shared
+	/// ScopeTransitionReloader registered below — keep the transition state visible when the JS reload
+	/// fails instead of ever exposing the stale snapshot, use the server health probe to decide
+	/// between "silently render server data" and "error panel" while local data is not ready, and keep
+	/// server data on screen during a server-scope sync behind only a slim progress strip (a
+	/// full-screen syncing panel is reserved for re-syncing local data).
 	/// </summary>
 	public class DataReadinessGuardTests : BunitContext
 	{
@@ -91,14 +93,71 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		}
 
 		[Fact]
-		public void Syncing_ShouldShowSpinnerGate_AndHideChildContent()
+		public async Task Syncing_WithLocalDataReady_ShouldShowFullScreenPanel_AndHideChildContent()
 		{
+			// Re-syncing local data: a full sync clears the tables mid-flight, so the full-screen panel
+			// must keep hiding the (about-to-be-partial) local content — existing behavior, pinned.
+			_tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 1, 1));
+			await _syncState.InitializeAsync();
 			_syncState.StartSync("Syncing...");
 
 			var cut = RenderGuard();
 
 			cut.Find(".data-readiness-syncing");
-			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("child content must not render while a sync is running");
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("local content must not render while a local sync is running");
+			cut.FindAll(".data-readiness-sync-strip").Should().BeEmpty("the slim progress strip is only for server-scope syncs");
+		}
+
+		[Fact]
+		public void Syncing_ServerScope_ShouldKeepChildContentVisible_WithSlimProgressStrip()
+		{
+			// Server scope with the server REACHABLE: local data was never synced, so the sync runs
+			// while the page renders the server fallback. The content must stay on screen — only a
+			// slim, non-blocking progress strip is added, never the full-screen panel that would
+			// replace visible data.
+			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+			_syncState.StartSync("Syncing...");
+			_syncState.ReportProgress("Syncing accounts", 42);
+
+			var cut = RenderGuard();
+
+			cut.Find("[data-testid='protected-content']").Should().NotBeNull("server data must stay visible during a server-scope sync");
+			cut.Find(".data-readiness-sync-strip");
+			cut.Find(".data-readiness-sync-caption").TextContent.Should().Contain("Syncing accounts",
+				"the strip must show the current sync action");
+			cut.Find(".progress").GetAttribute("aria-valuenow").Should().Be("42", "the strip must reflect the sync progress");
+			cut.FindAll(".data-readiness-gate").Should().BeEmpty("a server-scope sync must not replace the page with a full-screen panel");
+			cut.Markup.Should().NotContain("Showing server data", "no sync messaging may claim the user is seeing server data");
+		}
+
+		[Fact]
+		public void Syncing_ServerScope_Unreachable_ShouldShowFullScreenPanel_AndHideChildContent()
+		{
+			// The user clicked "Sync now" from the not-synced panel while the server is unreachable:
+			// the server fallback would render a broken page, so the full-screen syncing panel stays.
+			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(false);
+			_syncState.StartSync("Syncing...");
+
+			var cut = RenderGuard();
+
+			cut.Find(".data-readiness-syncing");
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("the unreachable server fallback must not render during the sync");
+			cut.FindAll(".data-readiness-sync-strip").Should().BeEmpty("the strip only applies when the server is reachable");
+		}
+
+		[Fact]
+		public void Syncing_LocalOnlyWithoutLocalData_ShouldKeepFullScreenPanel_AndHideChildContent()
+		{
+			// Local-only pages can never be served by the server fallback: even while a sync runs,
+			// local-only content must not render over a missing local database — the full-screen
+			// syncing panel stays instead of the server-scope strip.
+			_syncState.StartSync("Syncing...");
+
+			var cut = RenderGuard(localOnly: true);
+
+			cut.Find(".data-readiness-syncing");
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("local-only content must not render without local data");
+			cut.FindAll(".data-readiness-sync-strip").Should().BeEmpty("the server-scope strip must not render for local-only pages");
 		}
 
 		[Fact]
@@ -117,9 +176,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		public void CompletingSync_AfterMountDuringSync_ShouldForceReload_AndKeepContentHidden()
 		{
 			// Mount while a sync is running: the page's own data load may capture a stale snapshot.
+			// Server scope with the server reachable (the strip scenario).
+			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
 			_syncState.StartSync("Syncing...");
 			var cut = RenderGuard();
-			cut.Find(".data-readiness-syncing");
+
+			// Server scope (no local data yet): the server-fallback content stays visible with the slim
+			// progress strip while the sync runs.
+			cut.Find(".data-readiness-sync-strip");
+			cut.Find("[data-testid='protected-content']").Should().NotBeNull();
 
 			// Sync completes: the app must reload so the page re-reads the freshly synced database.
 			// The protected content must NOT render in the meantime — a snapshot captured during the
@@ -234,8 +299,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 			_tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 1, 1));
 			await _syncState.InitializeAsync();
 
-			// Server reachable: without the transition reload, the guard's server banner would render
-			// the Local-pinned scope's now-empty/partial database behind it.
+			// Server reachable: without the transition reload, the guard's server fallback would
+			// render the Local-pinned scope's now-empty/partial database silently.
 			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
 			var cut = RenderGuard();
@@ -243,7 +308,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 
 			// A failed sync leaves an empty/partial database behind and downgrades readiness
 			// (SyncStateService.Fail): that is a readiness transition too — the app must reload so
-			// the sticky scope is re-decided instead of serving partial local data behind the banner.
+			// the sticky scope is re-decided instead of silently serving partial local data.
 			_syncState.StartSync("Syncing...");
 			_syncState.Fail("sync exploded");
 
@@ -254,7 +319,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 
 			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("partial local content must never render after a failed sync");
 			cut.Find(".data-readiness-reloading");
-			cut.FindAll(".data-readiness-server-banner").Should().BeEmpty("the banner must not claim server data over local content");
+			cut.FindAll(".data-readiness-server-banner").Should().BeEmpty("the server-data banner is gone; nothing may claim server data over local content");
 		}
 
 		[Fact]
@@ -275,14 +340,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		}
 
 		[Fact]
-		public void NotSynced_ServerReachable_ShouldShowChildContent_AndServerBanner()
+		public void NotSynced_ServerReachable_ShouldShowChildContent_Silently_WithoutBanner()
 		{
 			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
 			var cut = RenderGuard();
 
 			cut.Find("[data-testid='protected-content']").Should().NotBeNull("server data must render when the server is reachable");
-			cut.Find(".data-readiness-server-banner").Should().NotBeNull("the banner must tell the user they are seeing server data");
+			cut.FindAll(".data-readiness-server-banner").Should().BeEmpty("the server-data banner was removed: no screen may nag about the data source");
+			cut.Markup.Should().NotContain("Showing server data", "the server-data message must not render anywhere on the page");
 			cut.FindAll(".data-readiness-not-synced").Should().BeEmpty("the error panel must not render when server data is available");
 			cut.FindAll(".data-readiness-gate").Should().BeEmpty("the server-data branch is not a gate state");
 		}
@@ -313,14 +379,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		public void LocalOnly_NotSynced_EvenIfServerReachable_ShouldShowNotSyncedPanel()
 		{
 			// Even with the server reachable, local-only content (raw SQLite reads) must never render
-			// behind the "showing server data" banner — that would be factually wrong and partial.
+			// through the server fallback — that would be factually wrong and partial.
 			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
 			var cut = RenderGuard(localOnly: true);
 
 			cut.Find(".data-readiness-not-synced").Should().NotBeNull();
 			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("local-only content must not render without local data");
-			cut.FindAll(".data-readiness-server-banner").Should().BeEmpty("the banner must never claim server data over local-only content");
+			cut.FindAll(".data-readiness-server-banner").Should().BeEmpty("the server-data banner must never render over local-only content");
 		}
 
 		[Fact]

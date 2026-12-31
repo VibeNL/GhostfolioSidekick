@@ -8,13 +8,39 @@
 
 @if (SyncState.IsSyncing)
 {
-	<div class="data-readiness-gate data-readiness-syncing d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
-		<div class="spinner-border text-primary mb-3" role="status">
-			<span class="visually-hidden">Syncing...</span>
+	@if (SyncState.LocalDataReady || LocalOnly || !_serverReachable)
+	{
+		@* Full-screen panel: re-syncing local data (or a local-only page whose local data is not ready)
+		   — a full sync clears the tables mid-flight, so any snapshot rendered from the database would be
+		   partial — hiding local content until the sync finishes is deliberate. Also shown for a
+		   server-scope sync against an UNREACHABLE server: the server fallback would render a broken
+		   page, so the panel stays. (_serverReachable is only ever false-unprobed when the app mounted
+		   with LocalDataReady=true, which already routes here via the first condition.)*@
+		<div class="data-readiness-gate data-readiness-syncing d-flex flex-column align-items-center justify-content-center text-center min-vh-50 py-5">
+			<div class="spinner-border text-primary mb-3" role="status">
+				<span class="visually-hidden">Syncing...</span>
+			</div>
+			<h5 class="text-muted">Syncing portfolio data…</h5>
+			<p class="text-muted mb-0">This page will update automatically once the sync finishes.</p>
 		</div>
-		<h5 class="text-muted">Syncing portfolio data…</h5>
-		<p class="text-muted mb-0">This page will update automatically once the sync finishes.</p>
-	</div>
+	}
+	else
+	{
+		@* Server-scope sync with the server reachable: the guarded page renders live server data via the
+		   fallback, so keep that data visible and add only a slim, non-blocking progress strip at the top
+		   of the content — never the full-screen panel that would replace the data the user is already
+		   looking at. *@
+		<div class="data-readiness-sync-strip" role="status">
+			<div class="progress" role="progressbar" aria-label="Sync progress"
+				 aria-valuenow="@SyncState.ProgressPercent" aria-valuemin="0" aria-valuemax="100">
+				<div class="progress-bar progress-bar-striped progress-bar-animated" style="width:@SyncState.ProgressPercent%;"></div>
+			</div>
+			<small class="data-readiness-sync-caption text-muted">
+				<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>@SyncState.CurrentAction — @SyncState.ProgressPercent%
+			</small>
+		</div>
+		@ChildContent
+	}
 }
 else if (ScopeTransition.AwaitingReload)
 {
@@ -35,13 +61,9 @@ else if (ScopeTransition.AwaitingReload)
 }
 else if (!SyncState.LocalDataReady && !LocalOnly && _serverReachable)
 {
-	@* Local sync has never run, but the server is reachable: render live server data behind a banner.
-	   The sticky IDataScopeSelector guarantees every service in this scope reads from the server, so
-	   no partial mix of local and server rows can render. *@
-	<div class="data-readiness-server-banner alert alert-warning d-flex align-items-center gap-2 py-2 px-3 mb-3" role="status">
-		<i class="bi bi-cloud-arrow-down" aria-hidden="true"></i>
-		<span>Showing server data — sync your portfolio to enable offline access.</span>
-	</div>
+	@* Local sync has never run, but the server is reachable: silently render live server data — no
+	   banner, no sync nag. The sticky IDataScopeSelector guarantees every service in this scope reads
+	   from the server, so no partial mix of local and server rows can render. *@
 	@ChildContent
 }
 else if (!SyncState.LocalDataReady)
@@ -72,8 +94,8 @@ else
 	/// True for pages whose primary content is read from the local SQLite database OUTSIDE the six
 	/// decorated data interfaces (raw IDbContextFactory queries, or a local-only primary section).
 	/// Those pages can never be served by the server fallback: the server probe is skipped entirely
-	/// and the not-synced error panel is shown until local data is ready — the banner must never
-	/// claim "showing server data" over local-only content.
+	/// and the not-synced error panel is shown until local data is ready — local-only content must
+	/// never render (also during a sync) over a missing or partial local database.
 	/// </summary>
 	[Parameter]
 	public bool LocalOnly { get; set; }
@@ -94,7 +116,7 @@ else
 
 		if (!SyncState.LocalDataReady && !LocalOnly)
 		{
-			// Probe /api/data/health (cheap, no DB): reachable → render server data behind a banner;
+			// Probe /api/data/health (cheap, no DB): reachable → silently render server data;
 			// unreachable → keep the error panel with the Sync-now affordance.
 			_serverReachable = await ServerDataProbe.IsAvailableAsync();
 		}

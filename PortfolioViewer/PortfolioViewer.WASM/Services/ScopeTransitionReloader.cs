@@ -95,7 +95,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 			//  - local data lost while the app mounted ready (deleted, or a failed sync left an
 			//    empty/partial database) → re-decide to Server (or the gate). A failed sync is a
 			//    transition too: Fail() downgrades readiness, and without the reload the Local-pinned
-			//    scope would keep serving the empty/partial database behind the server-data banner.
+			//    scope would keep serving the empty/partial database through the server fallback.
 			var syncCompletedNow = mountedWhileUnreliable && syncState.Phase == SyncPhase.Completed;
 			var readinessLostNow = mountedWithLocalDataReady && !syncState.LocalDataReady &&
 				syncState.Phase is SyncPhase.Idle or SyncPhase.Failed;

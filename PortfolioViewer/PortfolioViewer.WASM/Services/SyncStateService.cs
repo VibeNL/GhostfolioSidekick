@@ -155,8 +155,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 		/// Records a failed run. A sync may have cleared or only partially repopulated the local
 		/// tables before failing, so readiness is downgraded here and the persisted marker is removed
 		/// before this call (SyncOrchestrator clears it in its catch block): the readiness guards must
-		/// show the not-synced gate (or the server banner) instead of exposing an empty or partial
-		/// database.
+		/// show the not-synced gate (or fall back to server data when the server is reachable) instead
+		/// of exposing an empty or partial database.
 		/// </summary>
 		public void Fail(string error)
 		{
