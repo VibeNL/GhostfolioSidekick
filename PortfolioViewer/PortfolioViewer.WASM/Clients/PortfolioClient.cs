@@ -5,6 +5,7 @@ using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using Grpc.Net.Client;
 using Grpc.Net.Client.Web;
 using Microsoft.EntityFrameworkCore;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -25,6 +26,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		const int insertBatchSize = 500; // Number of rows per multi-row INSERT statement
 		const int SqliteMaxVariableCount = 32_766; // SQLITE_MAX_VARIABLE_NUMBER
 		const int PartialSyncBufferDays = 1; // Buffer to ensure we don't miss any data
+		internal const int MaxParallelTableSyncs = 3; // Bounded parallel table sync: max tables in flight during a full sync
 
 		private GrpcChannel? _grpcChannel;
 		private SyncService.SyncServiceClient? _grpcClient;
@@ -542,6 +544,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 		private async Task PerformFullSync(SyncService.SyncServiceClient grpcClient, IProgress<(string action, int progress)>? progress, CancellationToken cancellationToken)
 		{
+			var syncStopwatch = Stopwatch.StartNew();
+
 			// Step 1: Retrieve Table Names and Row Counts
 			progress?.Report(("Retrieving table names and row counts...", 0));
 			var tableNamesResponse = await grpcClient.GetTableNamesAsync(new GetTableNamesRequest(), cancellationToken: cancellationToken);
@@ -554,9 +558,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				return;
 			}
 
-			var recordsWritten = 0;
 			var totalRecordsToSync = totalRows.Sum();
 
+			// Step 3's table list is built once: the tables sync in parallel below (bounded concurrency),
+			// so downloads overlap across tables on high-latency mobile links.
+			var syncTables = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
+				.Where(t => !TablesToIgnore.Contains(t.Name))
+				.OrderBy(t => t.Name)
+				.Select(t => (TableName: t.Name, ExpectedRows: t.Count))
+				.ToList();
+
+			var totalRecordsWritten = 0;
 			await using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
 			// Steps 2-3 run inside a SQLite performance pragma window: RunInPragmaWindowAsync sets the
@@ -585,36 +597,158 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 					await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 				}
 
-				// Step 3: Sync Data for Each Table with server-side currency conversion
-				var syncTables = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
-					.Where(t => !TablesToIgnore.Contains(t.Name))
-					.OrderBy(t => t.Name);
-
-				foreach (var table in syncTables)
-				{
-					var totalWrittenTable = 0;
-					progress?.Report(($"Syncing data for table: {table.Name} ({table.Count} rows)...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-
-					await SyncChunksWithPrefetchAsync(
-						FetchDataAsync(grpcClient, table.Name, cancellationToken),
-						async (dataChunk, ct) =>
-						{
-							progress?.Report(($"Inserting data into table: {table.Name} ({totalWrittenTable}/{table.Count})...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-							await InsertDataAsync(databaseContext, table.Name, dataChunk, ct);
-							totalWrittenTable += dataChunk.Count;
-							recordsWritten += dataChunk.Count;
-							progress?.Report(($"Inserted {totalWrittenTable}/{table.Count} records into table: {table.Name}...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-						},
-						cancellationToken);
-
-					logger.LogInformation("Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records",
-						table.Name, totalWrittenTable, table.Count);
-				}
+				// Step 3: Sync Data for Each Table with server-side currency conversion — tables sync in
+				// parallel (bounded concurrency); every insert serializes through the write lock inside
+				// SyncTablesInParallelAsync because the shared DatabaseContext is not thread-safe.
+				totalRecordsWritten = await SyncTablesInParallelAsync(
+					syncTables,
+					(tableName, ct) => FetchDataAsync(grpcClient, tableName, ct),
+					(tableName, dataChunk, ct) => InsertDataAsync(databaseContext, tableName, dataChunk, ct),
+					progress,
+					totalRecordsToSync,
+					cancellationToken);
 			}, cancellationToken, fullSync: true);
 
 			await sqlitePersistence.SaveChangesAsync();
 
+			syncStopwatch.Stop();
+			logger.LogInformation("Full sync completed in {ElapsedMs} ms: {RecordCount} records across {TableCount} tables",
+				syncStopwatch.ElapsedMilliseconds, totalRecordsWritten, syncTables.Count);
+
 			progress?.Report(("Full sync completed successfully.", 100));
+		}
+
+		/// <summary>
+		/// Syncs the given tables concurrently (at most <see cref="MaxParallelTableSyncs"/> tables in flight)
+		/// so fetches overlap across tables on high-latency links. Each table keeps its existing single-slot
+		/// fetch/insert prefetch (≤2 chunks buffered per table), so memory stays bounded.
+		/// <para>
+		/// All database writes serialize through a single write lock: the shared <see cref="DatabaseContext"/>
+		/// (EF Core) is not thread-safe, so inserts must never interleave. Fetches overlap freely.
+		/// </para>
+		/// <para>
+		/// Failure semantics: a shared linked CancellationTokenSource aborts sibling table pipelines promptly
+		/// when one table faults. The FIRST real exception surfaces to the caller — an
+		/// <see cref="OperationCanceledException"/> from a merely-cancelled sibling must not mask it. If every
+		/// task failed only via cancellation, that cancellation is rethrown so a cancelled/partial sync is
+		/// never reported as success.
+		/// </para>
+		/// </summary>
+		/// <returns>The total number of records written across all tables.</returns>
+		internal async Task<int> SyncTablesInParallelAsync(
+			IReadOnlyList<(string TableName, long ExpectedRows)> tables,
+			Func<string, CancellationToken, IAsyncEnumerable<List<Dictionary<string, object>>>> fetchTableAsync,
+			Func<string, List<Dictionary<string, object>>, CancellationToken, Task> insertChunkAsync,
+			IProgress<(string action, int progress)>? progress,
+			long totalRecordsToSync,
+			CancellationToken cancellationToken)
+		{
+			var concurrencyGate = new SemaphoreSlim(MaxParallelTableSyncs);
+			var writeLock = new SemaphoreSlim(1, 1);
+			using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+			var failures = new List<Exception>();
+			var failureLock = new object();
+			var progressLock = new object();
+			var recordsWritten = 0;
+
+			void Report(string action, int percentage)
+			{
+				// IProgress implementations are not thread-safe; table tasks report concurrently.
+				lock (progressLock)
+				{
+					progress?.Report((action, percentage));
+				}
+			}
+
+			async Task SyncOneTableAsync((string TableName, long ExpectedRows) table)
+			{
+				var slotAcquired = false;
+				try
+				{
+					await concurrencyGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+					slotAcquired = true;
+
+					var stopwatch = Stopwatch.StartNew();
+					var totalWrittenTable = 0;
+
+					Report($"Syncing data for table: {table.TableName} ({table.ExpectedRows} rows)...",
+						CalculatePercentage(recordsWritten, totalRecordsToSync));
+
+					await SyncChunksWithPrefetchAsync(
+						fetchTableAsync(table.TableName, linkedCts.Token),
+						async (dataChunk, ct) =>
+						{
+							Report($"Inserting data into table: {table.TableName} ({totalWrittenTable}/{table.ExpectedRows})...",
+								CalculatePercentage(recordsWritten, totalRecordsToSync));
+
+							// Serialize all database writes: only one table inserts at a time.
+							await writeLock.WaitAsync(ct).ConfigureAwait(false);
+							try
+							{
+								await insertChunkAsync(table.TableName, dataChunk, ct).ConfigureAwait(false);
+							}
+							finally
+							{
+								writeLock.Release();
+							}
+
+							totalWrittenTable += dataChunk.Count;
+							var written = Interlocked.Add(ref recordsWritten, dataChunk.Count);
+							Report($"Inserted {totalWrittenTable}/{table.ExpectedRows} records into table: {table.TableName}...",
+								CalculatePercentage(written, totalRecordsToSync));
+						},
+						linkedCts.Token).ConfigureAwait(false);
+
+					stopwatch.Stop();
+					var elapsedMs = stopwatch.ElapsedMilliseconds;
+					var rowsPerSecond = elapsedMs > 0 ? (long)(totalWrittenTable * 1000.0 / elapsedMs) : 0;
+					logger.LogInformation(
+						"Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records in {ElapsedMs} ms ({RowsPerSecond} rows/sec)",
+						table.TableName, totalWrittenTable, table.ExpectedRows, elapsedMs, rowsPerSecond);
+				}
+				catch (Exception ex)
+				{
+					lock (failureLock)
+					{
+						failures.Add(ex);
+					}
+
+					// Abort sibling table pipelines promptly so the whole sync fails fast.
+					linkedCts.Cancel();
+				}
+				finally
+				{
+					if (slotAcquired)
+					{
+						concurrencyGate.Release();
+					}
+				}
+			}
+
+			// All table tasks are started; the concurrency gate keeps only MaxParallelTableSyncs in flight.
+			var tableTasks = tables.Select(table => SyncOneTableAsync(table)).ToList();
+			await Task.WhenAll(tableTasks).ConfigureAwait(false);
+
+			lock (failureLock)
+			{
+				// Surface the first REAL failure: an OperationCanceledException from a sibling that was
+				// merely cancelled by the linked CTS must not mask the table's actual error.
+				var realFailure = failures.FirstOrDefault(exception => exception is not OperationCanceledException);
+				if (realFailure is not null)
+				{
+					throw realFailure;
+				}
+
+				// Every task failed only via cancellation (e.g. the caller cancelled the sync): rethrow the
+				// cancellation instead of reporting a partial sync as success.
+				if (failures.Count > 0)
+				{
+					throw failures[0];
+				}
+			}
+
+			return recordsWritten;
 		}
 
 		/// <summary>

@@ -50,6 +50,13 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Add gRPC services
 			builder.Services.AddGrpc();
 
+			// SyncGrpcService is mapped via MapGrpcService<SyncGrpcService>() below. Grpc.AspNetCore resolves
+			// mapped service implementations per call from a per-call request scope, but the lifetime must be
+			// explicit: the service takes the SCOPED DatabaseContext, so a scoped registration guarantees one
+			// SyncGrpcService (and one DatabaseContext) per concurrent GetEntityData call — the EF DbContext is
+			// not thread-safe and must never be shared across concurrent calls.
+			builder.Services.AddScoped<SyncGrpcService>();
+
 			// Register configuration helper
 			builder.Services.AddSingleton<IApplicationSettings, ApplicationSettings>();
 			builder.Services.AddSingleton<IConfigurationHelper, ConfigurationHelper>();
