@@ -181,9 +181,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Data.Services
 		public async Task<DateOnly> GetMinDateAsync(CancellationToken cancellationToken = default)
 		{
 			using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-			var minDate = await databaseContext.Activities
-				.MinAsync(s => s.Date, cancellationToken);
-			return DateOnly.FromDateTime(minDate);
+
+			// MIN() over an empty table returns NULL. Project to a nullable type so EF's shaper
+			// does not throw InvalidOperation_NoValue when no activities exist yet (e.g. right
+			// after a first sync of a database without transactions).
+			DateTime? minDate = await databaseContext.Activities
+				.MinAsync(s => (DateTime?)s.Date, cancellationToken);
+
+			return minDate is null
+				? DateOnly.FromDateTime(DateTime.Today)
+				: DateOnly.FromDateTime(minDate.Value);
 		}
 
 		public async Task<List<string>> GetSymbolProfilesAsync(int? accountFilter, CancellationToken cancellationToken = default)

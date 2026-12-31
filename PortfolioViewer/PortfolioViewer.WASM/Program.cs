@@ -180,6 +180,23 @@ public class Program
 		var sqlitePersistence = serviceScope.ServiceProvider.GetRequiredService<SqlitePersistence>();
 		await sqlitePersistence.InitializeDatabase();
 
+		// Bring the local database schema up to date BEFORE the first render. The DB file can be
+		// restored from IndexedDB in a state that predates the current build (e.g. after an app
+		// update added tables, or a persistence write that never completed); gated pages query it
+		// immediately once the last-sync marker says local data is ready, and a missing table would
+		// fail every page with "no such table". Best effort: a failure here must not block app
+		// start — sync re-runs migrations and recreates the database on failure.
+		try
+		{
+			var dbContextFactory = serviceScope.ServiceProvider.GetRequiredService<IDbContextFactory<DatabaseContext>>();
+			await using var startupContext = await dbContextFactory.CreateDbContextAsync();
+			await startupContext.Database.MigrateAsync();
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine($"Startup migration check failed: {ex.Message}");
+		}
+
 		// Preload server configuration to avoid blocking calls later
 		try
 		{

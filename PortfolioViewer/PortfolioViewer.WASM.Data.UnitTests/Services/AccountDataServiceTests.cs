@@ -687,15 +687,18 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 		}
 
 		[Fact]
-		public async Task GetMinDateAsync_WithEmptyDatabase_ShouldThrowInvalidOperationException()
+		public async Task GetMinDateAsync_WithEmptyDatabase_ShouldReturnToday()
 		{
 			// Arrange
 			_ = _mockDatabaseContext.Setup(x => x.Activities).ReturnsDbSet(new List<BuyActivity>());
 
-			// Act & Assert
-			var action = () => _accountDataService.GetMinDateAsync(CancellationToken.None);
-			_ = await action.Should().ThrowAsync<InvalidOperationException>()
-				.WithMessage("Sequence contains no elements");
+			// Act
+			var before = DateOnly.FromDateTime(DateTime.Today);
+			var result = await _accountDataService.GetMinDateAsync(CancellationToken.None);
+			var after = DateOnly.FromDateTime(DateTime.Today);
+
+			// Assert — tolerate midnight rollover between the two clock reads
+			_ = result.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
 		}
 
 		[Fact]
