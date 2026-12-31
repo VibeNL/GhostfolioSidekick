@@ -227,7 +227,7 @@ Assemblies: `GhostfolioSidekick.<ProjectName>`
 - **Verify**: After every code change, run `dotnet build` (verify compilation) and `dotnet test` (verify all tests pass) before marking a task complete.
 - **Post-change review**: After every code change, run the `code-reviewer` subagent on all uncommitted changes (see `.github/AGENTS.md`) and do not report the work as complete without its APPROVE.
 - **Warnings = Errors**: ALL warnings resolved before commit
-- **SonarCloud**: Pass quality gate (README.md badge)
+- **SonarCloud**: Pass quality gate (README.md badge); before reporting PR work done, confirm 0 new issues per `.github/AGENTS.md`
 - **Exclusions**: JS + generated code excluded (`<SonarQubeSetting>` in `.csproj`)
 
 ## Common Workarounds & Gotchas
@@ -257,6 +257,7 @@ Before submit:
 7. ✅ Code matches patterns (repo pattern, DI, etc.)
 8. ✅ DB changes → add migrations, test apply/rollback
 9. ✅ Code changes → `code-reviewer` subagent APPROVE (see `.github/AGENTS.md`)
+10. ✅ PR work → 0 new SonarCloud issues (see `.github/AGENTS.md`)
 
 ## Additional Resources
 
