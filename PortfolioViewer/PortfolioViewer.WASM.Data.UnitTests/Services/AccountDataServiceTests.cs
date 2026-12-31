@@ -1199,7 +1199,14 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 			List<DateOnly> dates = result.Select(r => r.Date).Distinct().OrderBy(d => d).ToList();
 			_ = dates.Should().Contain(jan1);
 			_ = dates.Should().Contain(today);
-			_ = dates.Should().NotContain(new DateOnly(today.Year, 12, 31));
+
+			// The year-end pin only holds before December 31: on December 31 itself, today IS the
+			// year-end, so the report legitimately contains it.
+			var yearEnd = new DateOnly(today.Year, 12, 31);
+			if (yearEnd != today)
+			{
+				_ = dates.Should().NotContain(yearEnd, "the report must end at today, not at the year-end");
+			}
 		}
 
 		[Fact]
