@@ -19,6 +19,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 		{
 			// Select from the cached holdings list instead of passing through: the inner single-holding
 			// lookup internally recomputes the whole portfolio per request, so pass-through is expensive.
+			// Case-insensitive on purpose: the server fallback is more forgiving than the local path
+			// (pinned by CachingHoldingsDataService_GetHolding_IsServedFromCachedHoldingsList).
 			var holdings = await GetHoldingsAsync(cancellationToken);
 			return holdings.FirstOrDefault(holding => holding.Symbols is not null
 				&& holding.Symbols.Any(symbolInHolding => string.Equals(symbolInHolding, symbol, StringComparison.OrdinalIgnoreCase)));
@@ -60,6 +62,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Services
 		public async Task<Dictionary<string, List<HoldingPriceHistoryPoint>>> GetHoldingPriceHistoryBulkAsync(IEnumerable<string> symbols, DateOnly startDate, DateOnly endDate, CancellationToken cancellationToken = default)
 		{
 			// Normalize the symbol set so the same symbols in a different order share one cache entry.
+			// Case-insensitive ordering matches GetHoldingAsync's forgiving server-side matching.
 			var symbolKey = string.Join(',', symbols.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
 			var key = $"holdings.price-history.bulk.{symbolKey}.{startDate:yyyy-MM-dd}.{endDate:yyyy-MM-dd}";
 			if (cache.TryGetValue(key, out Dictionary<string, List<HoldingPriceHistoryPoint>>? cached))

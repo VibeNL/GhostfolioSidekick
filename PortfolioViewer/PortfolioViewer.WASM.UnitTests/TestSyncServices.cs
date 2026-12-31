@@ -1,3 +1,4 @@
+using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,6 +39,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 				Mock.Of<IWakeLockService>(),
 				tracking.Object,
 				Mock.Of<IServiceScopeFactory>(),
+				Mock.Of<ITaxReportCacheService>(),
 				Mock.Of<ILogger<SyncOrchestrator>>()));
 
 			// DataReadinessGuard injects the shared transition reloader unconditionally; with ready

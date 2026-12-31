@@ -87,6 +87,11 @@ else
 }
 
 @code {
+	/// <summary>Upper bound for the startup server-health probe. The default HttpClient timeout (~100s)
+	/// would block the first render on a stalled mobile connection; a few seconds is ample for a
+	/// cheap no-DB health endpoint and keeps the gate responsive.</summary>
+	private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromSeconds(3);
+
 	[Parameter]
 	public RenderFragment? ChildContent { get; set; }
 
@@ -117,8 +122,20 @@ else
 		if (!SyncState.LocalDataReady && !LocalOnly)
 		{
 			// Probe /api/data/health (cheap, no DB): reachable → silently render server data;
-			// unreachable → keep the error panel with the Sync-now affordance.
-			_serverReachable = await ServerDataProbe.IsAvailableAsync();
+			// unreachable → keep the error panel with the Sync-now affordance. Bounded by a short
+			// timeout so a black-holed mobile connection (TCP stall, no fast RST) cannot block the
+			// first render for the full ~100s HttpClient default — the whole point of this PR is
+			// mobile responsiveness. Timeout (or any probe failure) resolves to "not reachable".
+			using var probeCts = new CancellationTokenSource(HealthProbeTimeout);
+			try
+			{
+				_serverReachable = await ServerDataProbe.IsAvailableAsync(probeCts.Token);
+			}
+			catch (OperationCanceledException)
+			{
+				// The probe rethrows when its own token is cancelled; a timeout here means unreachable.
+				_serverReachable = false;
+			}
 		}
 	}
 

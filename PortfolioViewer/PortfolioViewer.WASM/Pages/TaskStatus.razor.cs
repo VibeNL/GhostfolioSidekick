@@ -130,8 +130,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			}
 			finally
 			{
+				// No trailing StateHasChanged: this is an async @onclick handler, so Blazor re-renders
+				// automatically on completion (and the handler catches all exceptions, so it always completes).
 				_isRefreshing = false;
-				await InvokeAsync(StateHasChanged); // Ensure the final state is always rendered
 			}
 		}
 

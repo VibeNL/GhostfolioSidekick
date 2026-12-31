@@ -99,6 +99,34 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 		}
 
 		[Fact]
+		public void CalculateRowsPerBatch_NarrowTable_UsesFullBatchSize()
+		{
+			// 2 columns × 500 rows = 1000 parameters, far below SQLITE_MAX_VARIABLE_NUMBER — the batch
+			// size itself is the limit. This is the property the row-count test cannot see: a regression to
+			// one-row-per-statement inserts would still insert all rows and pass that test.
+			Assert.Equal(500, PortfolioClient.CalculateRowsPerBatch(columnCount: 2));
+		}
+
+		[Fact]
+		public void CalculateRowsPerBatch_WideTable_ClampsBelowSqliteParameterLimit()
+		{
+			// 100 columns: 32766 / 100 = 327 rows keep the statement under SQLITE_MAX_VARIABLE_NUMBER.
+			// A regression that ignored the clamp would build an over-limit statement that SQLite rejects.
+			Assert.Equal(327, PortfolioClient.CalculateRowsPerBatch(columnCount: 100));
+
+			// Boundary: exactly at the limit, rows × columns must not exceed 32766.
+			var rows = PortfolioClient.CalculateRowsPerBatch(columnCount: 327);
+			Assert.True(rows * 327 <= 32766, $"statement would use {rows * 327} parameters, exceeding SQLite's limit");
+		}
+
+		[Fact]
+		public void CalculateRowsPerBatch_AlwaysAtLeastOneRow()
+		{
+			// Even a table with more columns than the parameter limit yields ≥1 row (never 0 → no infinite loop).
+			Assert.Equal(1, PortfolioClient.CalculateRowsPerBatch(columnCount: 40000));
+		}
+
+		[Fact]
 		public async Task InsertDataAsync_ShouldInsertAllRows_AcrossMultipleBatches()
 		{
 			// Arrange

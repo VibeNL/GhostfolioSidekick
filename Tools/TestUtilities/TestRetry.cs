@@ -30,7 +30,7 @@ namespace GhostfolioSidekick.Tools.TestUtilities
 			return DefaultMaxAttempts;
 		}
 
-		public static void Run(Action test, int maxAttempts = DefaultMaxAttempts)
+		public static void Run(Action test, int? maxAttempts = null)
 		{
 			RunAsync(() =>
 			{
@@ -39,31 +39,27 @@ namespace GhostfolioSidekick.Tools.TestUtilities
 			}, maxAttempts).GetAwaiter().GetResult();
 		}
 
-		public static async Task<bool> RunAsync(Func<Task> test, int maxAttempts = DefaultMaxAttempts)
+		public static async Task<bool> RunAsync(Func<Task> test, int? maxAttempts = null)
 		{
-			// The environment variable overrides the attempt count for fast-feedback runs (set to 1 to
-			// skip retries entirely). Callers that pass the default pick up the override; an explicit
-			// maxAttempts still wins.
-			var attemptsOverride = ResolveDefaultMaxAttempts();
-			if (maxAttempts == DefaultMaxAttempts)
-			{
-				maxAttempts = attemptsOverride;
-			}
+			// An explicit maxAttempts always wins. Only when the caller passes nothing (null) does the
+			// environment variable override the default — so setting GHOSTFOLIO_TEST_RETRY_ATTEMPTS=1 for a
+			// fast-feedback run never silently changes a test that deliberately pins its own attempt count.
+			var attempts = maxAttempts ?? ResolveDefaultMaxAttempts();
 
-			for (var attempt = 1; attempt <= maxAttempts; attempt++)
+			for (var attempt = 1; attempt <= attempts; attempt++)
 			{
 				try
 				{
 					await test();
 					return true;
 				}
-				catch (Exception ex) when (attempt < maxAttempts && ex is not OperationCanceledException)
+				catch (Exception ex) when (attempt < attempts && ex is not OperationCanceledException)
 				{
 					await Console.Error.WriteLineAsync($"[TestRetry] Attempt {attempt} failed ({ex.GetType().Name}: {ex.Message}), retrying...");
 				}
 			}
 
-			// Only reachable when maxAttempts < 1; otherwise the final attempt's exception rethrows.
+			// Only reachable when attempts < 1; otherwise the final attempt's exception rethrows.
 			return false;
 		}
 	}

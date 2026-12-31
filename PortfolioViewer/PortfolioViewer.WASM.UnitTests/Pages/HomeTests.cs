@@ -71,6 +71,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Pages
 				Mock.Of<IWakeLockService>(),
 				_tracking.Object,
 				Mock.Of<IServiceScopeFactory>(),
+				Mock.Of<ITaxReportCacheService>(),
 				Mock.Of<ILogger<SyncOrchestrator>>()));
 
 			// Home shares the readiness-transition reload invariant through the same service the

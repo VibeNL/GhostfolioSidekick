@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Bunit;
 using GhostfolioSidekick.PortfolioViewer.WASM.Components;
+using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Microsoft.AspNetCore.Components;
@@ -52,6 +53,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 				Mock.Of<IWakeLockService>(),
 				_tracking.Object,
 				Mock.Of<IServiceScopeFactory>(),
+				Mock.Of<ITaxReportCacheService>(),
 				Mock.Of<ILogger<SyncOrchestrator>>()));
 
 			// The guard delegates transition detection and the forced reload to the shared service;
@@ -364,6 +366,21 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 			cut.Find(".data-readiness-not-synced").Should().NotBeNull();
 			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("child content must not render when neither source can serve data");
 			cut.Find(".data-readiness-not-synced button").TextContent.Should().Contain("Sync now", "the Sync-now affordance must stay");
+		}
+
+		[Fact]
+		public void NotSynced_ProbeTimesOut_ShouldShowErrorPanel_NotThrow()
+		{
+			// The startup probe is bounded by a short timeout; a stalled connection (the mobile scenario
+			// this PR targets) surfaces as OperationCanceledException, which the guard must map to
+			// "unreachable" — not let escape OnInitializedAsync and crash the page render.
+			_serverProbe.Setup(p => p.IsAvailableAsync(It.IsAny<CancellationToken>()))
+				.ThrowsAsync(new OperationCanceledException());
+
+			var cut = RenderGuard();
+
+			cut.Find(".data-readiness-not-synced").Should().NotBeNull("a timed-out probe means the server is unreachable");
+			cut.FindAll("[data-testid='protected-content']").Should().BeEmpty("child content must not render when neither source can serve data");
 		}
 
 		[Fact]

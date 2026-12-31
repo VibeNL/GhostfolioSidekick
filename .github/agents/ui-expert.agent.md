@@ -42,7 +42,7 @@ Consolidation playbook (when moving rules between mechanisms):
 ## Rules
 - Reuse `PlaywrightTestBase.SetupAsync()`, page objects under `PageObjects/`, and `PageRenderAssertions.AssertRendered(...)`; no raw selectors or copy-pasted tri-state asserts.
 - Any new child process must use bounded `WaitForExit(TimeSpan)` + kill-on-timeout — never unbounded `WaitForExit()`.
-- Keep the suite non-parallelized (shared in-memory SQLite).
+- Respect the collection model: a serial factory collection (auth/gating) plus two parallel collections. Isolation rests on a unique file-based SQLite path per factory — do not add a third parallel collection without re-validating the shared-factory guards.
 
 ## Validation (required before reporting done)
 1. `dotnet build` — 0 warnings (TreatWarningsAsErrors is on globally).

@@ -21,4 +21,8 @@
 	  <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<InternalsVisibleTo Include="PortfolioViewer.WASM.Data.UnitTests" />
+	</ItemGroup>
+
 </Project>

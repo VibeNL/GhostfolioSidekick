@@ -4,7 +4,7 @@ GhostfolioSidekick Playwright UI test skill for `PortfolioViewer.WASM.UITests`.
 
 ## What it does
 
-Runs and debugs UI tests using repo conventions: `PlaywrightTestBase`, `CustomWebApplicationFactory`, page objects, retry-based facts, and seeded in-memory SQLite test data.
+Runs and debugs UI tests using repo conventions: `PlaywrightTestBase`, `CustomWebApplicationFactory`, page objects, retry-based facts, and seeded file-based SQLite test data (unique temp path per factory).
 
 Focus areas:
 - Run focused/full Playwright UI tests

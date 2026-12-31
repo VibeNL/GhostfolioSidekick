@@ -117,7 +117,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 			var tableBFetchStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 			var insertedChunkIds = new ConcurrentBag<string>();
 			var insertInProgress = 0;
-			var insertOverlapDetected = false;
+
+			// Overlap signal, written from multiple table tasks. An int flag mutated via Interlocked
+			// (matching insertInProgress) avoids the cross-thread visibility race a plain bool would have.
+			var overlapFlag = 0;
 
 			var sourceA = new CountingChunkSource([Row("a1", "v1"), Row("a2", "v2")]);
 			var sourceB = new CountingChunkSource([Row("b1", "w1")], () => tableBFetchStarted.TrySetResult(true));
@@ -130,7 +133,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 					// Detect whether two inserts ever interleave (the write lock must prevent that).
 					if (Interlocked.CompareExchange(ref insertInProgress, 1, 0) != 0)
 					{
-						insertOverlapDetected = true;
+						Interlocked.Exchange(ref overlapFlag, 1);
 					}
 
 					try
@@ -164,7 +167,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 
 			// Assert — the gated insert overlapped with table B's fetch, inserts never interleaved, and
 			// every chunk was inserted exactly once.
-			Assert.False(insertOverlapDetected);
+			Assert.Equal(0, Volatile.Read(ref overlapFlag));
 			Assert.Equal(["a1", "a2", "b1"], insertedChunkIds.OrderBy(id => id).ToArray());
 			Assert.True(sourceB.MoveNextCallCount >= 1);
 		}

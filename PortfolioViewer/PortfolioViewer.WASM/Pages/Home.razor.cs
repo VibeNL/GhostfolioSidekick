@@ -174,8 +174,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				DeleteCurrentAction = "Idle";
 				DeleteProgress = 0;
 
-				// Flush the final state so the last progress update is never lost.
-				await InvokeAsync(StateHasChanged);
+				// No trailing StateHasChanged: this is an async @onclick handler, so Blazor re-renders
+				// automatically on completion. (The only re-throw path — the confirm() JS interop — runs
+				// before any state mutation here, so no render is ever needed from this block.)
 			}
 		}
 

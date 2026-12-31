@@ -23,6 +23,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Data.Services
 			CachedAt = DateOnly.FromDateTime(DateTime.Today);
 		}
 
+		/// <summary>Test seam: store a result as if it had been cached on <paramref name="cachedAt"/>, so the
+		/// day-boundary validity (invalid once the calendar day rolls over) is observable without a clock
+		/// injection or waiting for midnight.</summary>
+		internal void StoreAsOf(List<TaxReportRow> result, DateOnly cachedAt)
+		{
+			CachedResult = result;
+			CachedAt = cachedAt;
+		}
+
 		public void Invalidate()
 		{
 			CachedResult = null;

@@ -16,9 +16,10 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 		public static IServiceCollection AddServerDataSurface(this IServiceCollection services)
 		{
 			// Server data surface: reuse the WASM.Data services against the server's SQLite DB (the same DB
-			// SyncGrpcService syncs from). IServerConfigurationService MUST be registered before any data
-			// service resolves — the services read PrimaryCurrency at compute time, so a missing/wrong
-			// registration would produce values in the wrong currency.
+			// SyncGrpcService syncs from). The data services read PrimaryCurrency at compute time via
+			// IServerConfigurationService, so a missing registration would produce values in the wrong
+			// currency. (DI resolution order is independent of registration order — this only needs to be
+			// registered, not registered "first".)
 			services.AddSingleton<IServerConfigurationService, ServerConfigurationService>();
 
 			// SCOPED on purpose: the tax-report cache spans a whole calendar day and is never invalidated,
@@ -46,12 +47,12 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 
 			// IMemoryCache backs the caching decorators registered above (Caching{Account,Holdings}DataService).
 			// AddMemoryCache() is the standard registration: it wires MemoryCache's required
-			// IOptions<MemoryCacheOptions>/ILoggerFactory dependencies (MemoryCache has no parameterless
-			// constructor, so a bare AddSingleton<MemoryCache>() cannot be constructed by DI).
+			// IOptions<MemoryCacheOptions>/ILoggerFactory dependencies.
 			services.AddMemoryCache();
 			// CurrencyExchange requires the CONCRETE MemoryCache type (its ClearCache enumerates
-			// MemoryCache.Keys, which IMemoryCache does not expose); AddMemoryCache() registers only the
-			// IMemoryCache interface, so expose the same singleton instance under the concrete type as well.
+			// MemoryCache.Keys, which IMemoryCache does not expose). Expose the SAME singleton instance
+			// under the concrete type by casting the IMemoryCache instance, so CurrencyExchange clears
+			// exactly the cache the decorators read from (pinned by ResolvingCacheTypes_DoesNotCycle...).
 			services.AddSingleton(serviceProvider => (MemoryCache)serviceProvider.GetRequiredService<IMemoryCache>());
 
 			return services;

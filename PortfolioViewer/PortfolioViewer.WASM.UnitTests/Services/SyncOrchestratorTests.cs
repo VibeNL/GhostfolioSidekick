@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using GhostfolioSidekick.PortfolioViewer.WASM.Clients;
+using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -13,7 +14,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			SyncStateService syncStateService,
 			ISyncClient syncClient,
 			IWakeLockService? wakeLockService = null,
-			ISyncTrackingService? syncTrackingService = null)
+			ISyncTrackingService? syncTrackingService = null,
+			ITaxReportCacheService? taxReportCacheService = null)
 		{
 			var serviceProvider = new Mock<IServiceProvider>();
 			serviceProvider.Setup(p => p.GetService(typeof(ISyncClient))).Returns(syncClient);
@@ -29,6 +31,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 				wakeLockService ?? new Mock<IWakeLockService>().Object,
 				syncTrackingService ?? new Mock<ISyncTrackingService>().Object,
 				scopeFactory.Object,
+				taxReportCacheService ?? new Mock<ITaxReportCacheService>().Object,
 				Mock.Of<ILogger<SyncOrchestrator>>());
 		}
 
@@ -58,6 +61,34 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			syncState.ProgressPercent.Should().Be(100);
 			tracking.Verify(t => t.SetLastSyncTimeAsync(It.IsAny<DateTime>()), Times.Once);
 			client.Verify(c => c.SyncPortfolio(It.IsAny<IProgress<(string action, int progress)>>(), false, It.IsAny<CancellationToken>()), Times.Once);
+		}
+
+		[Fact]
+		public async Task StartSyncAsync_OnSuccess_InvalidatesTaxReportCache()
+		{
+			// A sync rewrites activities/holdings, so the day-scoped tax-report cache must be dropped —
+			// otherwise the TaxReport page serves a pre-sync report for the rest of the calendar day.
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
+			var taxCache = new Mock<ITaxReportCacheService>();
+			var orchestrator = CreateOrchestrator(syncState, CompletingClient().Object, taxReportCacheService: taxCache.Object);
+
+			await orchestrator.StartSyncAsync();
+
+			taxCache.Verify(t => t.Invalidate(), Times.Once,
+				"a completed sync must drop the stale day-scoped tax report");
+		}
+
+		[Fact]
+		public async Task NotifyDataDeletedAsync_InvalidatesTaxReportCache()
+		{
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
+			var taxCache = new Mock<ITaxReportCacheService>();
+			var orchestrator = CreateOrchestrator(syncState, CompletingClient().Object, taxReportCacheService: taxCache.Object);
+
+			await orchestrator.NotifyDataDeletedAsync();
+
+			taxCache.Verify(t => t.Invalidate(), Times.Once,
+				"deleting all local data makes the cached tax report stale by definition");
 		}
 
 		[Fact]

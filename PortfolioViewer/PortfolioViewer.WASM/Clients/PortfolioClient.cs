@@ -752,62 +752,62 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		}
 
 		/// <summary>
-	/// Runs <paramref name="work"/> inside a SQLite performance pragma window. The perf pragmas are
-	/// set INSIDE the try and the defaults are restored in the finally block, so neither a failed
-	/// setup (e.g. locking_mode=EXCLUSIVE hitting "database is locked") nor a failed work run ever
-	/// leaves constraints off, synchronous=OFF, or an exclusive lock behind: Microsoft.Data.Sqlite
-	/// pools connections and connection-level pragmas persist on pooled connections, so unsafe state
-	/// would leak into later syncs on the same connection. Restoration is idempotent and its failures
-	/// are logged, never thrown — they must not mask the original exception.
-	/// </summary>
-	internal async Task RunInPragmaWindowAsync(
-		DatabaseContext databaseContext,
-		Func<Task> work,
-		CancellationToken cancellationToken,
-		bool fullSync = false)
-	{
-		try
+		/// Runs <paramref name="work"/> inside a SQLite performance pragma window. The perf pragmas are
+		/// set INSIDE the try and the defaults are restored in the finally block, so neither a failed
+		/// setup (e.g. locking_mode=EXCLUSIVE hitting "database is locked") nor a failed work run ever
+		/// leaves constraints off, synchronous=OFF, or an exclusive lock behind: Microsoft.Data.Sqlite
+		/// pools connections and connection-level pragmas persist on pooled connections, so unsafe state
+		/// would leak into later syncs on the same connection. Restoration is idempotent and its failures
+		/// are logged, never thrown — they must not mask the original exception.
+		/// </summary>
+		internal async Task RunInPragmaWindowAsync(
+			DatabaseContext databaseContext,
+			Func<Task> work,
+			CancellationToken cancellationToken,
+			bool fullSync = false)
 		{
-			await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-
-			if (fullSync)
-			{
-				await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
-				await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
-			}
-
-			await work();
-		}
-		finally
-		{
-			// CancellationToken.None: restoration is best-effort cleanup and must still run when the
-			// caller cancelled the sync (a cancelled token would skip it and strand unsafe pragmas).
 			try
 			{
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", CancellationToken.None);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", CancellationToken.None);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", CancellationToken.None);
+				await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
+				await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
+				await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
 
 				if (fullSync)
 				{
-					await databaseContext.ExecutePragma("PRAGMA locking_mode=NORMAL;", CancellationToken.None);
-					await databaseContext.ExecutePragma("PRAGMA cache_size = -2000;", CancellationToken.None);
-					await databaseContext.ExecutePragma("PRAGMA temp_store =DEFAULT;", CancellationToken.None);
-					await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
+					await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
+					await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
+					await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
+				}
+
+				await work();
+			}
+			finally
+			{
+				// CancellationToken.None: restoration is best-effort cleanup and must still run when the
+				// caller cancelled the sync (a cancelled token would skip it and strand unsafe pragmas).
+				try
+				{
+					await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", CancellationToken.None);
+
+					if (fullSync)
+					{
+						await databaseContext.ExecutePragma("PRAGMA locking_mode=NORMAL;", CancellationToken.None);
+						await databaseContext.ExecutePragma("PRAGMA cache_size = -2000;", CancellationToken.None);
+						await databaseContext.ExecutePragma("PRAGMA temp_store =DEFAULT;", CancellationToken.None);
+						await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", CancellationToken.None);
+					}
+				}
+				catch (Exception ex)
+				{
+					logger.LogWarning(ex, "Failed to restore default SQLite pragmas after the sync pragma window");
 				}
 			}
-			catch (Exception ex)
-			{
-				logger.LogWarning(ex, "Failed to restore default SQLite pragmas after the sync pragma window");
-			}
 		}
-	}
 
-	private SyncService.SyncServiceClient GetGrpcClient()
+		private SyncService.SyncServiceClient GetGrpcClient()
 		{
 			if (_grpcClient != null)
 			{
@@ -965,6 +965,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			};
 		}
 
+		/// <summary>
+		/// Rows per multi-row INSERT statement. Caps at <see cref="insertBatchSize"/> normally, but shrinks
+		/// for wide tables so the statement stays below SQLite's SQLITE_MAX_VARIABLE_NUMBER (32,766) — each
+		/// row contributes <paramref name="columnCount"/> parameters. Extracted as a pure function so the
+		/// batching decision (the core performance property of the sync) is directly unit-testable.
+		/// </summary>
+		internal static int CalculateRowsPerBatch(int columnCount)
+			=> Math.Max(1, Math.Min(insertBatchSize, SqliteMaxVariableCount / columnCount));
+
 		internal async Task InsertDataAsync(DatabaseContext databaseContext, string tableName, List<Dictionary<string, object>> dataChunk, CancellationToken cancellationToken)
 		{
 			// Early return if no data to insert
@@ -987,9 +996,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				// Insert in batches using multi-row VALUES statements to reduce per-row round trips.
 				// Generated parameter names are alphanumeric ($p0, $p1, ...) because SQLite parameter
 				// names are limited to alphanumeric tokens while column keys may contain other characters.
-				// Cap rows per batch so the statement stays below SQLite's parameter limit
-				// (SQLITE_MAX_VARIABLE_NUMBER = 32,766) for tables with many columns.
-				var rowsPerBatch = Math.Max(1, Math.Min(insertBatchSize, SqliteMaxVariableCount / keys.Length));
+				var rowsPerBatch = CalculateRowsPerBatch(keys.Length);
 				for (var batchStart = 0; batchStart < dataChunk.Count; batchStart += rowsPerBatch)
 				{
 					var batch = dataChunk.GetRange(batchStart, Math.Min(rowsPerBatch, dataChunk.Count - batchStart));

@@ -1,4 +1,5 @@
 using GhostfolioSidekick.PortfolioViewer.WASM.Clients;
+using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 {
@@ -14,6 +15,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 		IWakeLockService wakeLockService,
 		ISyncTrackingService syncTrackingService,
 		IServiceScopeFactory serviceScopeFactory,
+		ITaxReportCacheService taxReportCacheService,
 		ILogger<SyncOrchestrator> logger)
 	{
 		private int syncInProgress;
@@ -53,6 +55,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 					// advertise local data once it has been durably persisted.
 					var completedAt = DateTime.UtcNow;
 					await syncTrackingService.SetLastSyncTimeAsync(completedAt);
+
+					// A sync rewrites activities/holdings: drop the day-scoped tax-report cache so the
+					// TaxReport page cannot serve a pre-sync report for the rest of the calendar day.
+					taxReportCacheService.Invalidate();
+
 					syncStateService.Complete(completedAt);
 				}
 				catch (Exception ex)
@@ -100,6 +107,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 		public async Task NotifyDataDeletedAsync()
 		{
 			syncStateService.ResetAfterDataDeleted();
+
+			// All local data is gone: the cached tax report is stale by definition. Invalidate BEFORE the
+			// fallible marker-clearing await so a JS-interop failure there cannot leave a valid cache behind.
+			taxReportCacheService.Invalidate();
+
 			await syncTrackingService.ClearSyncTimeAsync();
 		}
 	}

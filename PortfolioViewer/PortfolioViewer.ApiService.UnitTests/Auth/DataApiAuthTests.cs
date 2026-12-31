@@ -62,23 +62,15 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Auth
 
 			_app = builder.Build();
 
-			// Mirror Program.cs ordering: UseRouting first, then the guard, then controllers, then the
-			// SPA fallback. The fallback must be a ROUTING-LEVEL fallback (MapFallback), not a terminal
-			// app.Run() handler — a terminal handler bypasses endpoint routing and would intercept even
-			// matched /api/data endpoints (empirically verified). The guard runs before UseEndpoints, so an
-			// unauthenticated /api/data/* request gets 401 and can never reach the fallback.
+			// Use the SAME guard extension Program.cs ships, so this test exercises the real middleware
+			// rather than a re-implementation. Ordering mirrors Program.cs: UseRouting first, then the
+			// guard, then controllers, then the SPA fallback. The fallback must be a ROUTING-LEVEL
+			// fallback (MapFallback), not a terminal app.Run() handler — a terminal handler bypasses
+			// endpoint routing and would intercept even matched /api/data endpoints (empirically verified).
+			// The guard runs before UseEndpoints, so an unauthenticated /api/data/* request gets 401 and
+			// can never reach the fallback.
 			_app.UseRouting();
-			var settings = _app.Services.GetRequiredService<IApplicationSettings>();
-			_app.Use(async (context, next) =>
-			{
-				if (DataApiAuth.Protects(context.Request) && !DataApiAuth.IsAuthorized(context.Request, settings.GhostfolioAccessToken))
-				{
-					context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-					return;
-				}
-
-				await next();
-			});
+			_app.UseDataApiAuthGuard();
 			_app.MapControllers();
 
 			// Stand-in for UseStaticFiles + MapFallbackToFile("index.html"): anything reaching this
@@ -133,6 +125,9 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Auth
 			var response = await _client.GetAsync("/api/data/health", TestContext.Current.CancellationToken);
 
 			response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+			response.Headers.TryGetValues("WWW-Authenticate", out var authValues).Should().BeTrue(
+				"RFC 6750: a 401 from a bearer-protected resource advertises the scheme");
+			authValues.Should().Contain("Bearer");
 			var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 			body.Should().NotContain("SPA fallback");
 			response.Content.Headers.ContentType?.MediaType.Should().NotBe("text/html");

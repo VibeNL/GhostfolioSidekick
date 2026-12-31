@@ -13,7 +13,8 @@ Invoke-RestMethod -Uri 'https://sonarcloud.io/api/issues/search?componentKeys=Vi
 
 - If `paging.total` > 0, fix every issue before reporting done. Common rules in this repo: **S6966** (await `CancelAsync` instead of `Cancel`), **CA2016** (forward the `CancellationToken` to `Task.Delay`/async calls), **S2077** (SQL injection — parameterize).
 - Cross-check the GitHub check-run summary (`SonarCloud Code Analysis`) which prints the same "N New issues" count; if the API says 0 but the check says N, re-run the query with `sinceLeakPeriod=true` — that flag is the discrepancy cause.
-- Security hotspots are checked separately (`/api/hotspots/search?projectKey=VibeNL_GhostfolioSidekick&pullRequest=<PR>`); the quality gate requires 100% reviewed.
+- Security hotspots are checked separately; count only the ones still awaiting review (the quality gate requires 100% reviewed): `/api/hotspots/search?projectKey=VibeNL_GhostfolioSidekick&pullRequest=<PR>&statuses=TO_REVIEW`.
+- Note: the Sonar analysis step is conditional (`if: env.SONAR_TOKEN != ''`), so fork PRs without the secret get no Sonar check summary — rely on the in-repo quality-gate expectations, not a missing check, in that case.
 
 ## Mandatory post-change review
 

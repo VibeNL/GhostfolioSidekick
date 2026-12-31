@@ -168,19 +168,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Server data surface guard: UNCONDITIONAL (independent of whether AI inference is enabled) and
 			// ordered before the controllers/static files/fallback, so an unauthenticated /api/data/* request
 			// can never fall through to UseStaticFiles/MapFallbackToFile (which would return index.html + 200).
-			// Deliberately NOT AiServerAuth: its /v1 predicate + the AI-disabled 503 branch would wrongly
-			// reject /api/data when inference is unconfigured.
-			var dataApiSettings = app.Services.GetRequiredService<IApplicationSettings>();
-			app.Use(async (context, next) =>
-			{
-				if (DataApiAuth.Protects(context.Request) && !DataApiAuth.IsAuthorized(context.Request, dataApiSettings.GhostfolioAccessToken))
-				{
-					context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-					return;
-				}
-
-				await next();
-			});
+			// Shared extension so the tests exercise this exact code path (see DataApiAuthGuardExtensions).
+			app.UseDataApiAuthGuard();
 
 			if (app.Environment.IsDevelopment())
 			{

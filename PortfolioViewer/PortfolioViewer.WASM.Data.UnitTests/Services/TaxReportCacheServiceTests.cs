@@ -50,5 +50,26 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 			cut.IsValid.Should().BeFalse();
 			cut.CachedResult.Should().BeNull();
 		}
+
+		[Fact]
+		public void IsValid_IsFalse_WhenCachedOnAPreviousDay()
+		{
+			// The cache is only valid for the current calendar day. A regression that dropped the date
+			// check would serve a day-old tax report forever — the exact problem the scoped server
+			// registration exists to bound. Pin the day-boundary explicitly via the test seam.
+			var cut = new TaxReportCacheService();
+			cut.StoreAsOf([Row()], DateOnly.FromDateTime(DateTime.Today).AddDays(-1));
+
+			cut.IsValid.Should().BeFalse("a result cached yesterday must not be served today");
+		}
+
+		[Fact]
+		public void IsValid_IsTrue_WhenCachedOnTheCurrentDay()
+		{
+			var cut = new TaxReportCacheService();
+			cut.StoreAsOf([Row()], DateOnly.FromDateTime(DateTime.Today));
+
+			cut.IsValid.Should().BeTrue();
+		}
 	}
 }
