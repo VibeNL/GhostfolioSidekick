@@ -20,6 +20,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 	public sealed class SyncStateService : IDisposable
 	{
 		private readonly ISyncTrackingService syncTrackingService;
+		private readonly ILocalDataReadinessProbe localDataReadinessProbe;
 		private readonly ProgressRenderThrottler progressThrottler;
 		private readonly object syncRoot = new();
 
@@ -29,9 +30,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 		/// </summary>
 		public event Action? OnChanged;
 
-		public SyncStateService(ISyncTrackingService syncTrackingService)
+		public SyncStateService(ISyncTrackingService syncTrackingService, ILocalDataReadinessProbe localDataReadinessProbe)
 		{
 			this.syncTrackingService = syncTrackingService;
+			this.localDataReadinessProbe = localDataReadinessProbe;
 			progressThrottler = new ProgressRenderThrottler(() =>
 			{
 				RaiseChangedCore();
@@ -72,6 +74,23 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 				var lastSync = await syncTrackingService.GetLastSyncTimeAsync();
 				if (lastSync.HasValue)
 				{
+					// The marker (localStorage) and the database (IndexedDB) are persisted separately and
+					// can desync: verify the local DB actually holds data before trusting the marker, else
+					// clear it so the next sync is a full sync and the app falls back to server data.
+					if (!await localDataReadinessProbe.HasSyncedDataAsync())
+					{
+						try
+						{
+							await syncTrackingService.ClearSyncTimeAsync();
+						}
+						catch
+						{
+							// Best effort: LocalDataReady stays false either way.
+						}
+
+						return;
+					}
+
 					lock (syncRoot)
 					{
 						LocalDataReady = true;

@@ -44,7 +44,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task StartSyncAsync_OnSuccess_PersistsLastSyncTime_AndCompletes()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
 			var tracking = new Mock<ISyncTrackingService>();
 			var client = CompletingClient();
 			var orchestrator = CreateOrchestrator(syncState, client.Object, syncTrackingService: tracking.Object);
@@ -63,7 +63,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task StartSyncAsync_ForwardsForceFullSync_ToClient()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
 			var client = CompletingClient();
 			var orchestrator = CreateOrchestrator(syncState, client.Object);
 
@@ -77,7 +77,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		{
 			var tracking = new Mock<ISyncTrackingService>();
 			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
-			var syncState = new SyncStateService(tracking.Object);
+			var probe = new Mock<ILocalDataReadinessProbe>();
+			probe.Setup(p => p.HasSyncedDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+			var syncState = new SyncStateService(tracking.Object, probe.Object);
 			await syncState.InitializeAsync();
 			syncState.LocalDataReady.Should().BeTrue();
 
@@ -103,7 +105,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		{
 			var tracking = new Mock<ISyncTrackingService>();
 			tracking.Setup(t => t.ClearSyncTimeAsync()).ThrowsAsync(new InvalidOperationException("storage offline"));
-			var syncState = new SyncStateService(tracking.Object);
+			var syncState = new SyncStateService(tracking.Object, Mock.Of<ILocalDataReadinessProbe>());
 			var client = new Mock<ISyncClient>();
 			client
 				.Setup(c => c.SyncPortfolio(It.IsAny<IProgress<(string action, int progress)>>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
@@ -120,7 +122,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task StartSyncAsync_WhenAlreadyRunning_IsSingleFlight()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
 			var client = new Mock<ISyncClient>();
 			var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			client
@@ -146,7 +148,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task StartSyncAsync_ProgressReports_AreForwardedToSyncState()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
 			IProgress<(string action, int progress)>? capturedProgress = null;
 			var client = new Mock<ISyncClient>();
 			client
@@ -175,7 +177,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task StartSyncAsync_ReleasesWakeLock_AndClearsWakeLockState()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
 			var wakeLock = new Mock<IWakeLockService>();
 			wakeLock.Setup(w => w.RequestWakeLockAsync()).ReturnsAsync(true);
 			var client = CompletingClient();
@@ -190,7 +192,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		[Fact]
 		public async Task NotifyDataDeletedAsync_ResetsState_AndClearsLastSyncMarker()
 		{
-			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object);
+			var syncState = new SyncStateService(new Mock<ISyncTrackingService>().Object, Mock.Of<ILocalDataReadinessProbe>());
 			var tracking = new Mock<ISyncTrackingService>();
 			var orchestrator = CreateOrchestrator(syncState, CompletingClient().Object, syncTrackingService: tracking.Object);
 

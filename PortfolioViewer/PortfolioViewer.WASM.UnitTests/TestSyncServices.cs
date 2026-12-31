@@ -19,7 +19,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 			var tracking = new Mock<ISyncTrackingService>();
 			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 1, 1));
 
-			var syncState = new SyncStateService(tracking.Object);
+			var probe = new Mock<ILocalDataReadinessProbe>();
+			probe.Setup(p => p.HasSyncedDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+			var syncState = new SyncStateService(tracking.Object, probe.Object);
 
 			// The tracking mock completes synchronously, so this cannot deadlock or block.
 			syncState.InitializeAsync().GetAwaiter().GetResult();

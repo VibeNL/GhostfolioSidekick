@@ -6,9 +6,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 {
 	public class SyncStateServiceTests
 	{
-		private static SyncStateService CreateService(ISyncTrackingService? trackingService = null)
+		private static SyncStateService CreateService(ISyncTrackingService? trackingService = null, bool localHasData = true)
 		{
-			return new SyncStateService(trackingService ?? new Mock<ISyncTrackingService>().Object);
+			var probe = new Mock<ILocalDataReadinessProbe>();
+			probe.Setup(p => p.HasSyncedDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(localHasData);
+			return new SyncStateService(trackingService ?? new Mock<ISyncTrackingService>().Object, probe.Object);
 		}
 
 		[Fact]
@@ -51,6 +53,35 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 
 			service.LocalDataReady.Should().BeFalse();
 			service.LastSyncCompletedAt.Should().BeNull();
+		}
+
+		[Fact]
+		public async Task InitializeAsync_WhenMarkerPresentButLocalDbEmpty_ClearsMarkerAndStaysNotReady()
+		{
+			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
+			var service = CreateService(tracking.Object, localHasData: false);
+
+			await service.InitializeAsync();
+
+			service.LocalDataReady.Should().BeFalse("an empty or unusable database behind the marker must not claim readiness");
+			service.LastSyncCompletedAt.Should().BeNull();
+			tracking.Verify(t => t.ClearSyncTimeAsync(), Times.Once,
+				"the stale marker must be cleared so the next sync is a full sync that repopulates the database");
+		}
+
+		[Fact]
+		public async Task InitializeAsync_WhenMarkerClearFails_DoesNotPropagate()
+		{
+			var tracking = new Mock<ISyncTrackingService>();
+			tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync(new DateTime(2026, 12, 1));
+			tracking.Setup(t => t.ClearSyncTimeAsync()).ThrowsAsync(new InvalidOperationException("storage offline"));
+			var service = CreateService(tracking.Object, localHasData: false);
+
+			var act = async () => await service.InitializeAsync();
+
+			await act.Should().NotThrowAsync("InitializeAsync must never throw, even when clearing the stale marker fails");
+			service.LocalDataReady.Should().BeFalse();
 		}
 
 		[Fact]

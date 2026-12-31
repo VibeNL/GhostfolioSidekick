@@ -36,7 +36,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Components
 		{
 			_tracking = new Mock<ISyncTrackingService>();
 			_tracking.Setup(t => t.GetLastSyncTimeAsync()).ReturnsAsync((DateTime?)null);
-			_syncState = new SyncStateService(_tracking.Object);
+			var probe = new Mock<ILocalDataReadinessProbe>();
+			probe.Setup(p => p.HasSyncedDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+			_syncState = new SyncStateService(_tracking.Object, probe.Object);
 
 			_jsRuntime = new Mock<IJSRuntime>();
 

@@ -49,6 +49,78 @@ public class SyncGatingTests(CustomWebApplicationFactory fixture, BrowserFixture
 		Assert.Null(gate);
 	}
 
+	/// <summary>
+	/// Regression guard for the "after sync, empty screen (no data)" bug on perf/sync-mobile-speed:
+	/// the lastSyncTime marker (localStorage) and the client's SQLite DB (IndexedDB) are persisted
+	/// separately and can desync. Booting with the marker present but the local DB EMPTY must not pin
+	/// the data scope to Local (every gated page rendering the empty local DB with no server
+	/// fallback) — SyncStateService.InitializeAsync must detect the desync via
+	/// ILocalDataReadinessProbe, clear the marker, and fall back to seeded server data.
+	/// </summary>
+	[Fact]
+	public async Task DataPage_ShouldShowServerData_WhenSyncMarkerDesyncsFromEmptyLocalDb()
+	{
+		Assert.True(await TestRetry.RunAsync(DataPage_ShouldShowServerData_WhenSyncMarkerDesyncsFromEmptyLocalDb_Runnable), "Test failed after all retry attempts.");
+	}
+
+	private async Task DataPage_ShouldShowServerData_WhenSyncMarkerDesyncsFromEmptyLocalDb_Runnable()
+	{
+		// Login ONLY — no sync. SetupAsync is deliberately not called: it syncs and populates the
+		// client DB. PlaywrightTestBase creates a fresh browser context per test, so the client's
+		// IndexedDB-backed SQLite is empty while the test server stays seeded via TestDataSeeder.
+		await LoginPage.LoginAsync(ServerAddress, CustomWebApplicationFactory.TestAccessToken, CancellationToken);
+		await LoginPage.WaitForSuccessfulLoginAsync();
+
+		// Plant the desync state: a fresh lastSyncTime marker with no local data behind it, then boot
+		// the app so SyncStateService.InitializeAsync sees marker + empty DB at startup.
+		await Page!.EvaluateAsync("value => localStorage.setItem('lastSyncTime', value)", DateTime.UtcNow.ToString("O"));
+		await Page.GotoAsync(ServerAddress);
+		await Page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+
+		// InitializeAsync is awaited before the first render (Program.cs awaits it before
+		// app.RunAsync) and must detect the desync (marker + empty DB) and clear the stale marker.
+		// NetworkIdle only settles page resources, not Blazor startup, so poll for the clear rather than
+		// reading the marker immediately — otherwise the assertion races app initialization.
+		// Without the fix the marker survives, the scope pins to Local, and gated pages render the
+		// empty local DB — the "empty screen" bug this test guards against.
+		await Page.WaitForFunctionAsync("() => localStorage.getItem('lastSyncTime') === null", null,
+			new PageWaitForFunctionOptions { Timeout = 20_000 });
+		var markerAfterBoot = await Page.EvaluateAsync<string?>("localStorage.getItem('lastSyncTime')");
+		Assert.True(markerAfterBoot is null,
+			$"The desynced lastSyncTime marker should be cleared at startup — it is still '{markerAfterBoot}', so the empty local DB would be trusted and pages would render empty.");
+
+		// Client-side navigate to a gated data page (keeps the same WASM runtime).
+		await NavigateToRouteAsync("/holdings");
+
+		var holdingsPage = new HoldingsPage(Page);
+
+		// Positive signal FIRST: the server-backed portfolio overview renders only once holdings
+		// actually load. Generous timeout — the guard resolves its /api/data/health probe
+		// asynchronously after boot, so absence checks taken earlier would race the first render.
+		// WITHOUT the fix this wait times out on the empty "No Holdings Found" state (test fails);
+		// WITH the fix the marker is cleared and server rows render instead.
+		var overview = await Page.WaitForSelectorAsync("h5.card-title:has-text('Portfolio Overview')", new PageWaitForSelectorOptions { Timeout = 20_000 });
+		Assert.NotNull(overview);
+		Assert.True(await overview.IsVisibleAsync(), "The server-backed portfolio overview should be visible after the desynced marker is cleared.");
+
+		// The bug signature: the empty local DB rendering instead of server data.
+		Assert.False(await holdingsPage.IsEmptyStateDisplayedAsync(),
+			$"Holdings must show seeded server data, not the empty 'No Holdings Found' state — the desynced marker pinned the data scope to an empty local DB (overview visible: {await overview.IsVisibleAsync()}).");
+
+		// The not-synced gate must not render while the server provides data.
+		var gate = await Page.QuerySelectorAsync(".data-readiness-not-synced");
+		Assert.Null(gate);
+
+		// NOTE: we deliberately do NOT assert the absence of #blazor-error-ui, and do not drive the
+		// table-mode toggle, here. The UITest host has no server-side AI inference configured, so /v1/*
+		// calls answer 503 by design (AiServer Program.cs) and peripheral components surface that as a
+		// transient error banner unrelated to the data scope. HoldingsPage.SwitchToTableModeAsync wraps
+		// its click in ExecuteWithErrorCheckAsync, which asserts no error UI — so using it would couple
+		// this regression guard to an unrelated environment artifact. The sibling server-data test above
+		// follows the same convention. The overview-visible + not-empty-state checks below are the reliable
+		// proof that real server data rendered (the treemap view skips the chart in test contexts anyway).
+	}
+
 	[Fact]
 	public async Task DataPage_ShouldShowNotSyncedGate_WhenLocalDataMissingAndServerUnreachable()
 	{

@@ -89,6 +89,10 @@ public class Program
 		// Register WakeLockService for DI (singleton for the same reason as ISyncTrackingService).
 		builder.Services.AddSingleton<IWakeLockService, WakeLockService>();
 
+		// Validates the persisted last-sync marker against the actual local database at startup
+		// (marker/DB are persisted separately and can desync). Singleton-safe: IDbContextFactory is safe.
+		builder.Services.AddSingleton<ILocalDataReadinessProbe, LocalDataReadinessProbe>();
+
 		// Global sync state machine + orchestrator (singletons so every page/layout shares one sync state)
 		builder.Services.AddSingleton<SyncStateService>();
 		builder.Services.AddSingleton<SyncOrchestrator>();
