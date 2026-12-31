@@ -1,5 +1,20 @@
 # GhostfolioSidekick — agent instructions
 
+## Mandatory SonarCloud "new issues" check before reporting PR work done
+
+SonarCloud runs in CI (`.github/workflows/docker-publish.yml`, project `VibeNL_GhostfolioSidekick`, org `vibenl`). The PR check summary reports **"N New issues"** counted with `sinceLeakPeriod=true`. These are easy to miss because a plain `issues/search` without that flag can return 0 while the PR still shows new issues.
+
+Before reporting PR work as complete, verify there are **no new Sonar issues** for the PR:
+
+```powershell
+# Authoritative query — matches what the PR check counts
+Invoke-RestMethod -Uri 'https://sonarcloud.io/api/issues/search?componentKeys=VibeNL_GhostfolioSidekick&pullRequest=<PR>&issueStatuses=OPEN%2CCONFIRMED&sinceLeakPeriod=true&p=1&ps=20&s=CREATION_DATE' -Headers @{'User-Agent'='agent'}
+```
+
+- If `paging.total` > 0, fix every issue before reporting done. Common rules in this repo: **S6966** (await `CancelAsync` instead of `Cancel`), **CA2016** (forward the `CancellationToken` to `Task.Delay`/async calls), **S2077** (SQL injection — parameterize).
+- Cross-check the GitHub check-run summary (`SonarCloud Code Analysis`) which prints the same "N New issues" count; if the API says 0 but the check says N, re-run the query with `sinceLeakPeriod=true` — that flag is the discrepancy cause.
+- Security hotspots are checked separately (`/api/hotspots/search?projectKey=VibeNL_GhostfolioSidekick&pullRequest=<PR>`); the quality gate requires 100% reviewed.
+
 ## Mandatory post-change review
 
 After every code change in this repository, before reporting the work as complete, spawn the `code-reviewer` subagent to review all uncommitted changes; it runs `dotnet build` and the full test suite (`dotnet test`) itself. If its verdict is REQUEST CHANGES, fix the findings and re-run `code-reviewer`; repeat until APPROVE (max 3 rounds — then report remaining findings). Never report a code change as complete without an APPROVE from `code-reviewer`.
