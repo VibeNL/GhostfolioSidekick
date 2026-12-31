@@ -190,7 +190,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 				{
 					if (tableName == "TableA")
 					{
-						await Task.Delay(50);
+						await Task.Delay(50, ct);
 						throw new InvalidOperationException("boom");
 					}
 				},

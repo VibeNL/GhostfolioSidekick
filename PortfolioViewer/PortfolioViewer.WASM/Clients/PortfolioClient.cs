@@ -715,7 +715,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 					}
 
 					// Abort sibling table pipelines promptly so the whole sync fails fast.
-					linkedCts.Cancel();
+					await linkedCts.CancelAsync().ConfigureAwait(false);
 				}
 				finally
 				{
