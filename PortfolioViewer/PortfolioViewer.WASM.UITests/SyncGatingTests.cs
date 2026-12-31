@@ -26,6 +26,20 @@ public class SyncGatingTests(CustomWebApplicationFactory fixture, BrowserFixture
 		// Client-side navigate to a gated data page (keeps the same WASM runtime).
 		await NavigateToRouteAsync("/holdings");
 
+		// The server-data half must actually render silently: the UITest server DB is seeded, so the
+		// holdings page loads real server holdings and shows the portfolio overview — proving real
+		// server data was served. In the test context the default treemap view skips the chart, so the
+		// overview header (rendered only once holdings load) is the reliable proof.
+		//
+		// Wait for this positive signal FIRST: the guard resolves its server probe asynchronously after
+		// the route changes, so absence checks taken immediately after navigation race the first render
+		// and can observe a transient state under load. Once the overview is visible the guard has
+		// settled on server data, so a persistent gate would be impossible — yet a stable gate or
+		// banner still present in the DOM now fails the checks below.
+		var overview = await Page!.WaitForSelectorAsync("h5:has-text('Portfolio Overview')", new PageWaitForSelectorOptions { Timeout = 20_000 });
+		Assert.NotNull(overview);
+		Assert.True(await overview.IsVisibleAsync(), "The server-backed portfolio overview should be visible without any banner.");
+
 		// The server-data banner was removed: no screen may display the "Showing server data" message.
 		var banner = await Page!.QuerySelectorAsync(".data-readiness-server-banner");
 		Assert.Null(banner);
@@ -33,15 +47,6 @@ public class SyncGatingTests(CustomWebApplicationFactory fixture, BrowserFixture
 		// The not-synced gate must not render while the server provides data.
 		var gate = await Page.QuerySelectorAsync(".data-readiness-not-synced");
 		Assert.Null(gate);
-
-		// The server-data half must actually render silently: the UITest server DB is seeded, so the
-		// holdings page loads real server holdings and shows the portfolio overview — proving real
-		// server data was served with no banner above it. In the test context the default treemap
-		// view skips the chart, so the overview header (rendered only once holdings load) is the
-		// reliable proof.
-		var overview = await Page!.WaitForSelectorAsync("h5:has-text('Portfolio Overview')", new PageWaitForSelectorOptions { Timeout = 20_000 });
-		Assert.NotNull(overview);
-		Assert.True(await overview.IsVisibleAsync(), "The server-backed portfolio overview should be visible without any banner.");
 	}
 
 	[Fact]
@@ -52,6 +57,10 @@ public class SyncGatingTests(CustomWebApplicationFactory fixture, BrowserFixture
 
 	private async Task DataPage_ShouldShowNotSyncedGate_WhenLocalDataMissingAndServerUnreachable_Runnable()
 	{
+		// Reset any offline state from a previous TestRetry attempt — the context is shared across
+		// attempts, and an attempt that left the context offline would block login/navigation here.
+		await Page!.Context.SetOfflineAsync(false);
+
 		await ClearSyncMarkerAndRestartAppAsync();
 
 		// Make the server's data surface unreachable: the health probe fails, so the gate is shown.
