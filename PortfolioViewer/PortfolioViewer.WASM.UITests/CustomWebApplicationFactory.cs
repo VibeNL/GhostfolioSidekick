@@ -25,6 +25,16 @@ namespace PortfolioViewer.WASM.UITests
 		private Microsoft.Data.Sqlite.SqliteConnection _connection;
 		private readonly string _dbPath;
 
+		/// <summary>
+		/// Mirrors the production Features:DatabaseTransfer:Enabled flag. Default true — the transfer
+		/// endpoint serves the seeded database, so the default UI-test sync exercises the whole-database
+		/// transfer path. Set to false BEFORE the first host access to make the endpoint decline with
+		/// 503 and force the gRPC row-sync fallback (used by the partial-sync sweep tests).
+		/// This must be a property, not a constructor parameter: the factory is also an xUnit
+		/// collection fixture, and xUnit cannot resolve constructor arguments for fixtures.
+		/// </summary>
+		public bool DatabaseTransferEnabled { get; set; } = true;
+
 		public CustomWebApplicationFactory()
 		{
 			// Ensure WASM publish/copy target is executed (once per run). Serialize rather than skip:
@@ -93,11 +103,22 @@ namespace PortfolioViewer.WASM.UITests
 														.UseKestrel()
 														.UseUrls("http://127.0.0.1:0") // Use dynamic port (0 = auto-select available port)
 														.UseSetting("ASPNETCORE_ENVIRONMENT", "Production")
+														// Mirror the production whole-database-transfer feature flag: true keeps the
+														// endpoint serving the seeded DB (default sync = transfer path), false makes it
+														// decline with 503 so the client falls back to gRPC row-sync.
+														.UseSetting("Features:DatabaseTransfer:Enabled", DatabaseTransferEnabled ? "true" : "false")
 															.ConfigureServices(services =>
 															{
 																// Replace IApplicationSettings with a mock that provides the test token
 																Mock<IApplicationSettings> mockSettings = new();
 																_ = mockSettings.Setup(x => x.GhostfolioAccessToken).Returns(TestAccessToken);
+
+																// Point the backup database path at the seeded test database so the
+																// whole-database transfer endpoint (GET /api/data/database) actually works —
+																// matching production, where the backup path is the live server database.
+																// Without this the mock returns null, the endpoint 500s, and every sync
+																// silently takes the row-based fallback without exercising the transfer path.
+																_ = mockSettings.Setup(x => x.BackupDatabaseFilePath).Returns(_dbPath);
 
 																// Remove existing registration and add our mock
 																ServiceDescriptor? descriptor = services.SingleOrDefault(d => d.ServiceType == typeof(IApplicationSettings));

@@ -3,6 +3,7 @@ using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
 using GhostfolioSidekick.PortfolioViewer.WASM.Clients;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -23,6 +24,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 		private readonly Mock<ISyncTrackingService> _mockSyncTrackingService;
 		private readonly Mock<ILogger<PortfolioClient>> _mockLogger;
 		private readonly Mock<SqlitePersistence> _mockSqlitePersistence;
+		private readonly IDatabaseTransferService _decliningDatabaseTransfer;
 		private bool _disposed;
 
 		public PortfolioClientIntegrationTests()
@@ -48,6 +50,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 			_mockSyncTrackingService = new Mock<ISyncTrackingService>();
 			_mockLogger = new Mock<ILogger<PortfolioClient>>();
 			_mockSqlitePersistence = new Mock<SqlitePersistence>(Mock.Of<Microsoft.JSInterop.IJSRuntime>());
+			_decliningDatabaseTransfer = TestSyncServices.DecliningDatabaseTransfer();
 		}
 
 		[Fact]
@@ -68,6 +71,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 				_mockCurrencyExchange.Object,
 				dbContextFactory.Object,
 				_mockSyncTrackingService.Object,
+				_decliningDatabaseTransfer,
 				_mockLogger.Object);
 
 			Assert.NotNull(portfolioClient);
@@ -91,6 +95,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 				_mockCurrencyExchange.Object,
 				dbContextFactory.Object,
 				_mockSyncTrackingService.Object,
+				_decliningDatabaseTransfer,
 				_mockLogger.Object);
 
 			// Assert - The client is created successfully, exception will be thrown later when gRPC is used
@@ -211,6 +216,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 				_mockCurrencyExchange.Object,
 				dbContextFactory.Object,
 				_mockSyncTrackingService.Object,
+				_decliningDatabaseTransfer,
 				_mockLogger.Object);
 
 			// Act

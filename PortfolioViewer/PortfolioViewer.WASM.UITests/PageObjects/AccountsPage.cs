@@ -92,4 +92,19 @@ public class AccountsPage(IPage page) : BasePageObject(page)
 		}
 		catch { return false; }
 	}
+
+	/// <summary>
+	/// Returns the href of the first account detail link (a[href^='/accounts/']), or null when no
+	/// account rows are rendered. Used to derive the runtime account id for parameterized routes
+	/// (/accounts/{id}, /tax-report/account/{id}/{year}).
+	/// </summary>
+	public async Task<string?> GetFirstAccountDetailHrefAsync()
+	{
+		try
+		{
+			var link = await _page.QuerySelectorAsync("a[href^='/accounts/']");
+			return link == null ? null : await link.GetAttributeAsync("href");
+		}
+		catch { return null; }
+	}
 }

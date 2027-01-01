@@ -44,6 +44,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Clients
 				new Mock<ICurrencyExchange>().Object,
 				dbContextFactory.Object,
 				new Mock<ISyncTrackingService>().Object,
+				TestSyncServices.DecliningDatabaseTransfer(),
 				new Mock<ILogger<PortfolioClient>>().Object);
 		}
 

@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Net.Http.Json;
+using System.Text.RegularExpressions;
 using Testcontainers.PostgreSql;
 using Testcontainers.Redis;
 
@@ -102,8 +103,11 @@ namespace GhostfolioSidekick.IntegrationTests
 
 			_ = testLogger.IsTriggered.Should().BeTrue(because: "non-admin sync must complete without admin endpoint errors");
 
-			// Verify no unauthorized/401 errors in logs
-			var unauthorizedMessages = testLogger.Messages.Where(m => m.Contains("401") || m.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase)).ToList();
+			// Verify no unauthorized/401 errors in logs. Digit-boundary regex: a bare Contains("401")
+			// false-positives on decimal amounts (e.g. "0.246401999..." contains "401"), which made this
+			// filter flaky whenever the live exchange rate happened to produce those digits. The comma
+			// guard covers thousands-grouped amounts ("1,401.99").
+			var unauthorizedMessages = testLogger.Messages.Where(m => Regex.IsMatch(m, @"(?<![\d,])401(?!\d)") || m.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase)).ToList();
 			unauthorizedMessages.Should().BeEmpty(because: "non-admin sync should not produce any unauthorized errors");
 
 			// Verify accounts exist (AccountExistsAsync uses api/v1/account which works for non-admin).

@@ -49,5 +49,18 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests
 				sp.GetRequiredService<IJSRuntime>(),
 				Mock.Of<ILogger<ScopeTransitionReloader>>()));
 		}
+
+		/// <summary>
+		/// A snapshot-transfer stub that always declines, so tests exercising the gRPC row-sync path
+		/// directly can never be short-circuited by the database-transfer fast path.
+		/// </summary>
+		public static IDatabaseTransferService DecliningDatabaseTransfer()
+		{
+			var transfer = new Mock<IDatabaseTransferService>();
+			transfer
+				.Setup(t => t.TryTransferDatabaseAsync(It.IsAny<IProgress<(string action, int progress)>>(), It.IsAny<CancellationToken>()))
+				.ReturnsAsync(false);
+			return transfer.Object;
+		}
 	}
 }

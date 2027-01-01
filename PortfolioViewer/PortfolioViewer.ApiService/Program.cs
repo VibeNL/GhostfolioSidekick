@@ -156,8 +156,13 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 
 			// Compress only the server data API (/api/data/*). The UseWhen branch leaves the rest of the
 			// pipeline untouched, so the SPA fallback ordering at the end is unaffected.
+			// Exception: /api/data/database (whole-database transfer) already returns a GZIP-compressed
+			// body WITHOUT a Content-Encoding header — the client decompresses explicitly with GZipStream.
+			// Re-compressing that incompressible blob would risk browser auto-decompression double-handling
+			// and waste CPU, so the transfer path is excluded from this branch.
 			app.UseWhen(
-				context => context.Request.Path.StartsWithSegments("/api/data", StringComparison.OrdinalIgnoreCase),
+				context => context.Request.Path.StartsWithSegments("/api/data", StringComparison.OrdinalIgnoreCase)
+					&& !context.Request.Path.StartsWithSegments("/api/data/database", StringComparison.OrdinalIgnoreCase),
 				branch => branch.UseResponseCompression());
 
 			// Use HTTPS redirection if needed

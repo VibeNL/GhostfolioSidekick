@@ -63,6 +63,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Pages
 				new Mock<ICurrencyExchange>().Object,
 				new Mock<IDbContextFactory<DatabaseContext>>().Object,
 				_tracking.Object,
+				TestSyncServices.DecliningDatabaseTransfer(),
 				new Mock<ILogger<PortfolioClient>>().Object).Object);
 
 			Services.AddSingleton<IPrivacyModeService, PrivacyModeService>();

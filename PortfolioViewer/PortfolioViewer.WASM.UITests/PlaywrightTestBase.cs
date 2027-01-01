@@ -149,9 +149,13 @@ public abstract class PlaywrightTestBase : IAsyncLifetime
 
 	/// <summary>
 	/// Performs login and syncs data. Called by derived tests before their assertions.
+	/// <paramref name="serverAddress"/> overrides the collection factory's address — used by tests that
+	/// spin up a dedicated factory instance (e.g. one with the database-transfer endpoint declining)
+	/// instead of the shared collection factory.
 	/// </summary>
-	protected async Task SetupAsync()
+	protected async Task SetupAsync(string? serverAddress = null)
 	{
+		var address = serverAddress ?? ServerAddress;
 		// Track the app-initiated reload (see SettleAppInitiatedReloadAsync). site.js assigns
 		// globalThis.forceBlazorReload after load, so intercept via a property trap: the init script
 		// runs before site.js on every document, the setter captures the real implementation and the
@@ -171,7 +175,7 @@ public abstract class PlaywrightTestBase : IAsyncLifetime
 		// Screenshot: Before login
 		await CaptureStepScreenshotAsync("01-before-login");
 
-		await LoginPage.LoginAsync(ServerAddress, CustomWebApplicationFactory.TestAccessToken, CancellationToken);
+		await LoginPage.LoginAsync(address, CustomWebApplicationFactory.TestAccessToken, CancellationToken);
 		await LoginPage.WaitForSuccessfulLoginAsync();
 
 		// Screenshot: After login
@@ -201,7 +205,7 @@ public abstract class PlaywrightTestBase : IAsyncLifetime
 	/// "Navigation interrupted by another navigation" (the original CI race). If no reload happens
 	/// within the window (e.g. the app booted already-synced), simply proceed.
 	/// </summary>
-	private async Task SettleAppInitiatedReloadAsync()
+	protected async Task SettleAppInitiatedReloadAsync()
 	{
 		var deadline = DateTime.UtcNow.AddSeconds(10);
 		while (DateTime.UtcNow < deadline)

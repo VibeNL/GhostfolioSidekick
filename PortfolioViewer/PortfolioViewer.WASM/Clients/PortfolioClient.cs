@@ -2,6 +2,7 @@ using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Grpc;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Grpc.Net.Client;
 using Grpc.Net.Client.Web;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +19,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		ICurrencyExchange currencyExchange,
 		IDbContextFactory<DatabaseContext> dbContextFactory,
 		ISyncTrackingService syncTrackingService,
+		IDatabaseTransferService databaseTransfer,
 		ILogger<PortfolioClient> logger) : ISyncClient, IDisposable
 	{
 		private readonly string[] TablesToIgnore = ["sqlite_sequence", "__EFMigrationsHistory", "__EFMigrationsLock"];
@@ -41,6 +43,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		{
 			try
 			{
+				// Fast path for slow mobile links: replace the whole local database with the server's
+				// snapshot in a single request instead of hundreds of gRPC round trips. On any transfer
+				// failure the service restores the previous database and returns false, so the row-based
+				// sync below stays intact as the fallback.
+				if (await databaseTransfer.TryTransferDatabaseAsync(progress, cancellationToken))
+				{
+					await ReloadCached();
+					progress?.Report(("Database transfer completed successfully.", 100));
+					return;
+				}
+
 				await EnsureDatabaseUpToDate(progress, cancellationToken);
 				var grpcClient = GetGrpcClient();
 

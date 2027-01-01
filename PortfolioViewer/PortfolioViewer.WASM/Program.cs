@@ -82,6 +82,16 @@ public class Program
 		// Seam so the singleton SyncOrchestrator can resolve the scoped PortfolioClient per sync run (and tests can mock it).
 		builder.Services.AddScoped<Clients.ISyncClient>(sp => sp.GetRequiredService<Clients.PortfolioClient>());
 
+		// One-request database-snapshot transfer (fast mobile sync path) over the /api/data surface:
+		// the named "server-data" client (BaseAddress + bearer token via AddHttpMessageHandler), the
+		// same plumbing as the other server-data calls. Scoped: the swap is validated through the
+		// scoped IDbContextFactory<DatabaseContext>.
+		builder.Services.AddScoped<IDatabaseTransferService>(sp => new DatabaseTransferService(
+			sp.GetRequiredService<IHttpClientFactory>().CreateClient(ServerDataClient.ClientName),
+			sp.GetRequiredService<IDbContextFactory<DatabaseContext>>(),
+			sp.GetRequiredService<SqlitePersistence>(),
+			sp.GetRequiredService<ILogger<DatabaseTransferService>>()));
+
 		// Register SyncTrackingService for DI. Singleton: stateless JS-interop wrapper, and the
 		// singleton SyncOrchestrator/SyncStateService consume it (scoped would be a captive dependency).
 		builder.Services.AddSingleton<ISyncTrackingService, SyncTrackingService>();
