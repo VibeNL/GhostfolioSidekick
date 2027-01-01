@@ -35,6 +35,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 		private const int CopyBufferSize = 64 * 1024;
 		private static readonly byte[] SqliteMagicHeader = "SQLite format 3\0"u8.ToArray();
 
+		// Core tables the readiness probe (LocalDataReadinessProbe) checks; kept in sync so a transferred
+		// DB that passes the empty-snapshot guard also passes the post-reload readiness probe.
+		private static readonly string[] CoreTableNames = ["Holdings", "Accounts", "Platforms", "SymbolProfiles"];
+
 		private readonly HttpClient httpClient;
 		private readonly IDbContextFactory<DatabaseContext> dbContextFactory;
 		private readonly SqlitePersistence sqlitePersistence;
@@ -111,7 +115,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 
 				try
 				{
-					await ValidateAndMigrateAsync(cancellationToken);
+					await ValidateAndMigrateAsync(cancellationToken, backupPath);
 				}
 				catch (Exception ex)
 				{
@@ -155,7 +159,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 			}
 		}
 
-		private async Task ValidateAndMigrateAsync(CancellationToken cancellationToken)
+		private async Task ValidateAndMigrateAsync(CancellationToken cancellationToken, string backupPath)
 		{
 			// Schema safety: server and client share the Database project's migrations. An older snapshot
 			// gets its pending migrations applied client-side before it is accepted. The context is
@@ -172,6 +176,61 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 			if (!await context.Database.CanConnectAsync(cancellationToken))
 			{
 				throw new InvalidOperationException("The transferred database is not reachable after migration.");
+			}
+
+			// Destructive-replace guard: never overwrite a POPULATED local database with an EMPTY snapshot.
+			// The server's backup file can be stale or empty (e.g. the hourly copy hasn't run yet, or the
+			// data volume was reset) — a schema-only SQLite file is still perfectly "valid", so without this
+			// check a good local DB would be wiped and the UI would end up empty after the reload. The old
+			// additive row-sync never removed existing local rows, so this preserves that safety property.
+			// Same four probed tables as LocalDataReadinessProbe, so a transferred DB that passes this check
+			// also passes the post-reload readiness probe.
+			if (!await HasAnyCoreDataAsync(context, cancellationToken) && BackupHasCoreData(backupPath))
+			{
+				throw new InvalidOperationException(
+					"The transferred snapshot is empty while the local database holds data; refusing to replace it.");
+			}
+		}
+
+		private static async Task<bool> HasAnyCoreDataAsync(DatabaseContext context, CancellationToken cancellationToken)
+		{
+			return await context.Holdings.AnyAsync(cancellationToken)
+				|| await context.Accounts.AnyAsync(cancellationToken)
+				|| await context.Platforms.AnyAsync(cancellationToken)
+				|| await context.SymbolProfiles.AnyAsync(cancellationToken);
+		}
+
+		private bool BackupHasCoreData(string backupPath)
+		{
+			if (!File.Exists(backupPath))
+			{
+				// First sync: there is no previous database to protect.
+				return false;
+			}
+
+			try
+			{
+				using var connection = new SqliteConnection($"Data Source={backupPath};Pooling=False");
+				connection.Open();
+
+				foreach (var table in CoreTableNames)
+				{
+					using var command = connection.CreateCommand();
+					command.CommandText = $"SELECT 1 FROM [{table}] LIMIT 1";
+					if (command.ExecuteScalar() is not null)
+					{
+						return true;
+					}
+				}
+
+				return false;
+			}
+			catch (Exception ex)
+			{
+				// An unreadable or differently-shaped previous database has nothing we can protect —
+				// treat it as empty so a first/partial sync can still proceed.
+				logger.LogWarning(ex, "Could not inspect the previous local database; treating it as empty.");
+				return false;
 			}
 		}
 
@@ -206,6 +265,12 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 					return;
 				}
 
+				// Release pooled handles BEFORE deleting: the failed validation opened a (pooled) connection
+				// to the snapshot now sitting at mainPath. On Windows that handle blocks File.Delete, which
+				// would leave the bad snapshot in place — the exact empty-database outcome this guard must
+				// prevent. ClearAllPools closes the idle pooled connection so the delete can proceed.
+				SqliteConnection.ClearAllPools();
+
 				if (File.Exists(mainPath))
 				{
 					File.Delete(mainPath);
@@ -219,8 +284,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 			}
 			finally
 			{
-				// A failed validation can leave pooled connections pointing at the (now unlinked)
-				// snapshot inode; clear them so the row-sync fallback never writes into an orphan.
+				// Any remaining pooled connections point at the (now unlinked) snapshot inode; clear them
+				// so the row-sync fallback never writes into an orphan.
 				SqliteConnection.ClearAllPools();
 			}
 		}

@@ -193,6 +193,49 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 			File.Exists(stagedPath).Should().BeFalse();
 		}
 
+		[Fact]
+		public async Task TryTransferDatabaseAsync_EmptySnapshotWithPopulatedLocalDatabase_DeclinesAndKeepsLocalData()
+		{
+			// Arrange — the stale/empty server-backup case: the local DB already holds real data, but the
+			// snapshot the server would hand over is schema-only (no rows in any probed core table). A
+			// schema-only SQLite file is still perfectly "valid", so the transfer must REFUSE to replace the
+			// populated local DB — the old additive row-sync never removed existing local rows.
+			await WritePopulatedLocalDatabaseAsync();
+			var snapshot = CreateSqliteSnapshot("ServerTable");
+			var handler = new StubHandler(_ => OctetStreamGzipResponse(GzipCompress(snapshot)));
+			var service = CreateService(handler, CreateFileBasedFactory(databasePath));
+
+			// Act
+			var result = await service.TryTransferDatabaseAsync(null, TestContext.Current.CancellationToken);
+
+			// Assert — declined: the previous database is restored and its data survives.
+			result.Should().BeFalse("an empty snapshot must never replace a populated local database");
+			CountInTable(databasePath, "Platforms").Should().Be(1, "the restored local database must keep its data");
+			File.Exists(backupPath).Should().BeFalse("the restored backup is consumed");
+			File.Exists(stagedPath).Should().BeFalse("the empty staging file is cleaned up");
+		}
+
+		private async Task WritePopulatedLocalDatabaseAsync()
+		{
+			// A realistic local DB: EF-migrated schema plus one row in a probed core table (Platforms).
+			var options = new DbContextOptionsBuilder<DatabaseContext>()
+				.UseSqlite($"Data Source={databasePath};Pooling=False")
+				.Options;
+			await using var context = new DatabaseContext(options);
+			await context.Database.MigrateAsync(TestContext.Current.CancellationToken);
+			context.Platforms.Add(new GhostfolioSidekick.Model.Accounts.Platform("LocalPlatform"));
+			await context.SaveChangesAsync(TestContext.Current.CancellationToken);
+		}
+
+		private static int CountInTable(string path, string tableName)
+		{
+			using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+			connection.Open();
+			using var command = connection.CreateCommand();
+			command.CommandText = $"SELECT COUNT(*) FROM [{tableName}]";
+			return Convert.ToInt32(command.ExecuteScalar());
+		}
+
 		private void WriteOldDatabase()
 		{
 			using (var connection = new SqliteConnection($"Data Source={databasePath}"))
