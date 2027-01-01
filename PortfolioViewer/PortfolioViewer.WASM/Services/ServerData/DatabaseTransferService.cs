@@ -132,14 +132,14 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 				logger.LogInformation("Database snapshot transfer completed.");
 				return true;
 			}
-			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+			catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
 			{
 				// HttpClient/handler TIMEOUT (the caller's token was NOT cancelled): decline gracefully so
 				// the caller falls back to row-sync. Letting this escape would land in
 				// SyncPortfolioInternal's catch → RecreateAndCleanupDatabaseAsync (wipe + retry) —
 				// destructive on exactly the slow-mobile links this feature targets (default client
 				// timeout 100s; a tens-of-MB snapshot on a poor link can exceed it).
-				logger.LogInformation("Database snapshot transfer timed out; falling back to row-based sync.");
+				logger.LogInformation(ex, "Database snapshot transfer timed out; falling back to row-based sync.");
 				RestoreBackup(mainPath, backupPath);
 				TryDeleteIfExists(stagedPath);
 				return false;
