@@ -687,15 +687,18 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 		}
 
 		[Fact]
-		public async Task GetMinDateAsync_WithEmptyDatabase_ShouldThrowInvalidOperationException()
+		public async Task GetMinDateAsync_WithEmptyDatabase_ShouldReturnToday()
 		{
 			// Arrange
 			_ = _mockDatabaseContext.Setup(x => x.Activities).ReturnsDbSet(new List<BuyActivity>());
 
-			// Act & Assert
-			var action = () => _accountDataService.GetMinDateAsync(CancellationToken.None);
-			_ = await action.Should().ThrowAsync<InvalidOperationException>()
-				.WithMessage("Sequence contains no elements");
+			// Act
+			var before = DateOnly.FromDateTime(DateTime.Today);
+			var result = await _accountDataService.GetMinDateAsync(CancellationToken.None);
+			var after = DateOnly.FromDateTime(DateTime.Today);
+
+			// Assert — tolerate midnight rollover between the two clock reads
+			_ = result.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
 		}
 
 		[Fact]
@@ -1199,7 +1202,14 @@ namespace PortfolioViewer.WASM.Data.UnitTests.Services
 			List<DateOnly> dates = result.Select(r => r.Date).Distinct().OrderBy(d => d).ToList();
 			_ = dates.Should().Contain(jan1);
 			_ = dates.Should().Contain(today);
-			_ = dates.Should().NotContain(new DateOnly(today.Year, 12, 31));
+
+			// The year-end pin only holds before December 31: on December 31 itself, today IS the
+			// year-end, so the report legitimately contains it.
+			var yearEnd = new DateOnly(today.Year, 12, 31);
+			if (yearEnd != today)
+			{
+				_ = dates.Should().NotContain(yearEnd, "the report must end at today, not at the year-end");
+			}
 		}
 
 		[Fact]

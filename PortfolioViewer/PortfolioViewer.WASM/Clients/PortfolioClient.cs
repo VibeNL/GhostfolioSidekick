@@ -2,9 +2,11 @@ using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Grpc;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData;
 using Grpc.Net.Client;
 using Grpc.Net.Client.Web;
 using Microsoft.EntityFrameworkCore;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -17,12 +19,16 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		ICurrencyExchange currencyExchange,
 		IDbContextFactory<DatabaseContext> dbContextFactory,
 		ISyncTrackingService syncTrackingService,
-		ILogger<PortfolioClient> logger) : IDisposable
+		IDatabaseTransferService databaseTransfer,
+		ILogger<PortfolioClient> logger) : ISyncClient, IDisposable
 	{
 		private readonly string[] TablesToIgnore = ["sqlite_sequence", "__EFMigrationsHistory", "__EFMigrationsLock"];
 
 		const int pageSize = 10_000;
+		const int insertBatchSize = 500; // Number of rows per multi-row INSERT statement
+		const int SqliteMaxVariableCount = 32_766; // SQLITE_MAX_VARIABLE_NUMBER
 		const int PartialSyncBufferDays = 1; // Buffer to ensure we don't miss any data
+		internal const int MaxParallelTableSyncs = 3; // Bounded parallel table sync: max tables in flight during a full sync
 
 		private GrpcChannel? _grpcChannel;
 		private SyncService.SyncServiceClient? _grpcClient;
@@ -37,6 +43,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		{
 			try
 			{
+				// Fast path for slow mobile links: replace the whole local database with the server's
+				// snapshot in a single request instead of hundreds of gRPC round trips. On any transfer
+				// failure the service restores the previous database and returns false, so the row-based
+				// sync below stays intact as the fallback.
+				if (await databaseTransfer.TryTransferDatabaseAsync(progress, cancellationToken))
+				{
+					await ReloadCached();
+					progress?.Report(("Database transfer completed successfully.", 100));
+					return;
+				}
+
 				await EnsureDatabaseUpToDate(progress, cancellationToken);
 				var grpcClient = GetGrpcClient();
 
@@ -162,7 +179,22 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		private async Task ReloadCached()
 		{
 			await currencyExchange.ClearCache();
-			await currencyExchange.PreloadAllExchangeRates();
+
+			// Preloading all exchange rates can be slow. Run it in the background so it doesn't
+			// block sync completion; CurrencyExchange falls back to an on-demand preload on cache miss.
+			_ = PreloadExchangeRatesInBackground();
+		}
+
+		private async Task PreloadExchangeRatesInBackground()
+		{
+			try
+			{
+				await currencyExchange.PreloadAllExchangeRates();
+			}
+			catch (Exception ex)
+			{
+				logger.LogWarning(ex, "Background exchange rate preload failed");
+			}
 		}
 
 		private async Task<bool> TryPartialSync(SyncService.SyncServiceClient grpcClient, DateTime lastSyncTime, IProgress<(string action, int progress)>? progress, CancellationToken cancellationToken)
@@ -217,41 +249,37 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 				progress?.Report(($"Performing partial sync for {tablesToActuallySync.Count} tables since {sinceDateString}...", 10));
 
-				// Enable performance optimizations
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-
-				var totalProgress = 0;
-				var progressStep = 80 / tablesToActuallySync.Count; // Reserve 20% for cleanup
-
-				foreach (var (TableName, HasDateColumn, DoPartialSync) in tablesToActuallySync)
+				// The per-table sync runs inside a SQLite performance pragma window: the defaults are
+				// restored in a finally block even when a table sync fails (the catch below logs and
+				// returns false — unsafe pragmas must not survive on the pooled connection).
+				await RunInPragmaWindowAsync(databaseContext, async () =>
 				{
-					if (HasDateColumn && DoPartialSync)
-					{
-						progress?.Report(($"Syncing new data for table: {TableName}...", 10 + totalProgress));
-						// Delete existing data since the sync date to avoid duplicates
-						var deleteRecordsCount = await DeleteRecordsSinceDate(databaseContext, TableName, sinceDateString, cancellationToken);
-						logger.LogInformation("Deleted {RecordCount} existing records from {TableName} since {SinceDate}", deleteRecordsCount, TableName, sinceDateString);
-						// Sync new data with server-side currency conversion
-						await SyncTableDataSince(grpcClient, databaseContext, TableName, sinceDateString, cancellationToken);
-					}
-					else
-					{
-						progress?.Report(($"Syncing all data for table: {TableName}...", 10 + totalProgress));
-						// Clear all data for tables without date columns
-						var deleteSql = $"DELETE FROM {TableName}";
-						await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
-						// Sync all data for this table
-						await SyncTableDataFull(grpcClient, databaseContext, TableName, cancellationToken);
-					}
-					totalProgress += progressStep;
-				}
+					var totalProgress = 0;
+					var progressStep = 80 / tablesToActuallySync.Count; // Reserve 20% for cleanup
 
-				// Re-enable constraints and finalize
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
+					foreach (var (TableName, HasDateColumn, DoPartialSync) in tablesToActuallySync)
+					{
+						if (HasDateColumn && DoPartialSync)
+						{
+							progress?.Report(($"Syncing new data for table: {TableName}...", 10 + totalProgress));
+							// Delete existing data since the sync date to avoid duplicates
+							var deleteRecordsCount = await DeleteRecordsSinceDate(databaseContext, TableName, sinceDateString, cancellationToken);
+							logger.LogInformation("Deleted {RecordCount} existing records from {TableName} since {SinceDate}", deleteRecordsCount, TableName, sinceDateString);
+							// Sync new data with server-side currency conversion
+							await SyncTableDataSince(grpcClient, databaseContext, TableName, sinceDateString, cancellationToken);
+						}
+						else
+						{
+							progress?.Report(($"Syncing all data for table: {TableName}...", 10 + totalProgress));
+							// Clear all data for tables without date columns
+							var deleteSql = $"DELETE FROM {TableName}"; // NOSONAR - TableName comes from the local sqlite_master schema (self-managed EF migrations); server-provided names are whitelist-validated in the full-sync path
+							await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
+							// Sync all data for this table
+							await SyncTableDataFull(grpcClient, databaseContext, TableName, cancellationToken);
+						}
+						totalProgress += progressStep;
+					}
+				}, cancellationToken);
 
 				await sqlitePersistence.SaveChangesAsync();
 
@@ -333,7 +361,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				return 0;
 			}
 
-			var deleteSql = $"DELETE FROM {tableName} WHERE Date >= @sinceDate";
+			var deleteSql = $"DELETE FROM {tableName} WHERE Date >= @sinceDate"; // NOSONAR - tableName comes from the local sqlite_master schema (self-managed EF migrations)
 
 			using var connection = databaseContext.Database.GetDbConnection();
 			await connection.OpenAsync(cancellationToken);
@@ -370,17 +398,102 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 		private async Task SyncTableDataFull(SyncService.SyncServiceClient grpcClient, DatabaseContext databaseContext, string tableName, CancellationToken cancellationToken)
 		{
-			await foreach (var dataChunk in FetchDataAsync(grpcClient, tableName, cancellationToken))
-			{
-				await InsertDataAsync(databaseContext, tableName, dataChunk, cancellationToken);
-			}
+			await SyncChunksWithPrefetchAsync(
+				FetchDataAsync(grpcClient, tableName, cancellationToken),
+				(chunk, ct) => InsertDataAsync(databaseContext, tableName, chunk, ct),
+				cancellationToken);
 		}
 
 		private async Task SyncTableDataSince(SyncService.SyncServiceClient grpcClient, DatabaseContext databaseContext, string tableName, string sinceDateString, CancellationToken cancellationToken)
 		{
-			await foreach (var dataChunk in FetchDataSinceAsync(grpcClient, tableName, sinceDateString, cancellationToken))
+			await SyncChunksWithPrefetchAsync(
+				FetchDataSinceAsync(grpcClient, tableName, sinceDateString, cancellationToken),
+				(chunk, ct) => InsertDataAsync(databaseContext, tableName, chunk, ct),
+				cancellationToken);
+		}
+
+		/// <summary>
+		/// Processes each data chunk while prefetching the next chunk in the background (single-slot pipeline).
+		/// On failure the in-flight fetch is cancelled and awaited (observing only its cancellation) BEFORE the
+		/// enumerator is disposed, so disposal never races a pending MoveNextAsync — disposing an async iterator
+		/// mid-flight throws (NotSupportedException), which would mask the original error.
+		/// </summary>
+		internal static async Task SyncChunksWithPrefetchAsync(
+			IAsyncEnumerable<List<Dictionary<string, object>>> chunks,
+			Func<List<Dictionary<string, object>>, CancellationToken, Task> processChunkAsync,
+			CancellationToken cancellationToken)
+		{
+			// Linked source for the fetch side: the failure path cancels it to release a pending
+			// MoveNextAsync without touching (or being touched by) the caller's token.
+			using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+			await using var enumerator = chunks.GetAsyncEnumerator(fetchCts.Token);
+
+			// Fetch chunk N+1 while chunk N is being processed. Each task instance is consumed exactly once:
+			// the fetch being awaited is never observed in the catch block, and the in-flight fetch is awaited
+			// there only after cancellation (avoids double ValueTask consumption, S5034).
+			var inFlightFetch = FetchNextChunkAsync(enumerator);
+
+			try
 			{
-				await InsertDataAsync(databaseContext, tableName, dataChunk, cancellationToken);
+				while (true)
+				{
+					var fetchToAwait = inFlightFetch;
+					inFlightFetch = Task.FromResult(false); // placeholder so the catch never re-consumes the awaited fetch
+
+					if (!await fetchToAwait.ConfigureAwait(false))
+					{
+						break;
+					}
+
+					var chunk = enumerator.Current;
+					inFlightFetch = FetchNextChunkAsync(enumerator);
+					await processChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+				}
+			}
+			catch
+			{
+				// Cancel the in-flight fetch and await it BEFORE disposal: the pending MoveNextAsync then
+				// completes via cancellation instead of being disposed mid-flight (which would throw
+				// NotSupportedException and mask the original error). Only cancellation/secondary faults are
+				// swallowed; the original exception below still propagates via 'throw'.
+				await fetchCts.CancelAsync();
+
+				try
+				{
+					await inFlightFetch.ConfigureAwait(false);
+				}
+				catch (OperationCanceledException)
+				{
+					// Expected: the fetch was cancelled to unblock disposal.
+				}
+				catch
+				{
+					// A secondary fault from the fetch must not mask the original error.
+				}
+
+				throw;
+			}
+		}
+
+		private static async Task<bool> FetchNextChunkAsync(IAsyncEnumerator<List<Dictionary<string, object>>> enumerator)
+		{
+			// Isolates the ValueTask consumption: the ValueTask from MoveNextAsync is awaited exactly once,
+			// inside this method (S5034). Calling this method still starts the fetch immediately (the async
+			// state machine runs synchronously up to the await), preserving the prefetch overlap.
+			return await enumerator.MoveNextAsync().ConfigureAwait(false);
+		}
+
+		/// <summary>
+		/// Rejects table names that are not part of the local EF model before they are interpolated into
+		/// dynamic SQL. Keeps behavior for legitimate tables and blocks injection via unknown names.
+		/// </summary>
+		internal static void EnsureTableIsKnown(string tableName, IReadOnlySet<string> knownTableNames)
+		{
+			if (!knownTableNames.Contains(tableName))
+			{
+				throw new InvalidOperationException(
+					$"Table '{tableName}' is not part of the local database model; refusing to execute dynamic SQL for it.");
 			}
 		}
 
@@ -444,6 +557,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 		private async Task PerformFullSync(SyncService.SyncServiceClient grpcClient, IProgress<(string action, int progress)>? progress, CancellationToken cancellationToken)
 		{
+			var syncStopwatch = Stopwatch.StartNew();
+
 			// Step 1: Retrieve Table Names and Row Counts
 			progress?.Report(("Retrieving table names and row counts...", 0));
 			var tableNamesResponse = await grpcClient.GetTableNamesAsync(new GetTableNamesRequest(), cancellationToken: cancellationToken);
@@ -456,69 +571,253 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				return;
 			}
 
-			var recordsWritten = 0;
 			var totalRecordsToSync = totalRows.Sum();
 
-			await using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-
-			// Step 2: Clear Tables
-			// Disable contraints on DB
-			await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA cache_size =1000000;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
-
-			// Clear all non-ignored tables using LINQ
-			var tablesToClear = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
-				.Where(t => !TablesToIgnore.Contains(t.Name));
-
-			foreach (var table in tablesToClear)
-			{
-				progress?.Report(($"Clearing table: {table.Name} ({table.Count} rows)...", 0));
-				var deleteSql = $"DELETE FROM {table.Name}";
-				await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
-			}
-
-			// Step 3: Sync Data for Each Table with server-side currency conversion
+			// Step 3's table list is built once: the tables sync in parallel below (bounded concurrency),
+			// so downloads overlap across tables on high-latency mobile links.
 			var syncTables = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
 				.Where(t => !TablesToIgnore.Contains(t.Name))
-				.OrderBy(t => t.Name);
+				.OrderBy(t => t.Name)
+				.Select(t => (TableName: t.Name, ExpectedRows: t.Count))
+				.ToList();
 
-			foreach (var table in syncTables)
+			var totalRecordsWritten = 0;
+			await using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+			// Steps 2-3 run inside a SQLite performance pragma window: RunInPragmaWindowAsync sets the
+			// perf pragmas and restores the defaults in a finally block, so a failed sync never leaves
+			// constraints off or an exclusive lock on the connection (Microsoft.Data.Sqlite pools
+			// connections and connection-level pragmas persist on pooled connections).
+			await RunInPragmaWindowAsync(databaseContext, async () =>
 			{
-				var totalWrittenTable = 0;
-				progress?.Report(($"Syncing data for table: {table.Name} ({table.Count} rows)...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+				// Step 2: Clear all non-ignored tables using LINQ
+				var tablesToClear = tableNames.Zip(totalRows, (name, count) => new { Name = name, Count = count })
+					.Where(t => !TablesToIgnore.Contains(t.Name));
 
-				await foreach (var dataChunk in FetchDataAsync(grpcClient, table.Name, cancellationToken))
+				// Table names arrive from server sync metadata and are interpolated into dynamic SQL.
+				// Whitelist them against the local EF model's table names so only known tables are ever
+				// referenced (Sonar: dynamic-SQL/injection concern).
+				var knownTableNames = databaseContext.Model.GetEntityTypes()
+					.Select(entityType => entityType.GetTableName())
+					.OfType<string>()
+					.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+				foreach (var table in tablesToClear)
 				{
-					progress?.Report(($"Inserting data into table: {table.Name} ({totalWrittenTable}/{table.Count})...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
-					await InsertDataAsync(databaseContext, table.Name, dataChunk, cancellationToken);
-					totalWrittenTable += dataChunk.Count;
-					recordsWritten += dataChunk.Count;
-					progress?.Report(($"Inserted {totalWrittenTable}/{table.Count} records into table: {table.Name}...", CalculatePercentage(recordsWritten, totalRecordsToSync)));
+					EnsureTableIsKnown(table.Name, knownTableNames);
+					progress?.Report(($"Clearing table: {table.Name} ({table.Count} rows)...", 0));
+					var deleteSql = $"DELETE FROM {table.Name}"; // NOSONAR - table.Name is whitelist-validated against the EF model above
+					await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 				}
 
-				logger.LogInformation("Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records",
-					table.Name, totalWrittenTable, table.Count);
-			}
-
-			// Step 4: Enable constraints on DB
-			await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
-			await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", cancellationToken);
-
-			// Step 5: Finalize sync
-			await databaseContext.ExecutePragma("PRAGMA journal_mode = DELETE;", cancellationToken); // Use simpler journaling mode
-			await databaseContext.ExecutePragma("PRAGMA synchronous = FULL;", cancellationToken); // Force immediate writes
-			await databaseContext.ExecutePragma("PRAGMA cache_size = -2000;", cancellationToken); // Limit cache size to force writes
+				// Step 3: Sync Data for Each Table with server-side currency conversion — tables sync in
+				// parallel (bounded concurrency); every insert serializes through the write lock inside
+				// SyncTablesInParallelAsync because the shared DatabaseContext is not thread-safe.
+				totalRecordsWritten = await SyncTablesInParallelAsync(
+					syncTables,
+					(tableName, ct) => FetchDataAsync(grpcClient, tableName, ct),
+					(tableName, dataChunk, ct) => InsertDataAsync(databaseContext, tableName, dataChunk, ct),
+					progress,
+					totalRecordsToSync,
+					cancellationToken);
+			}, cancellationToken, fullSync: true);
 
 			await sqlitePersistence.SaveChangesAsync();
 
+			syncStopwatch.Stop();
+			logger.LogInformation("Full sync completed in {ElapsedMs} ms: {RecordCount} records across {TableCount} tables",
+				syncStopwatch.ElapsedMilliseconds, totalRecordsWritten, syncTables.Count);
+
 			progress?.Report(("Full sync completed successfully.", 100));
+		}
+
+		/// <summary>
+		/// Syncs the given tables concurrently (at most <see cref="MaxParallelTableSyncs"/> tables in flight)
+		/// so fetches overlap across tables on high-latency links. Each table keeps its existing single-slot
+		/// fetch/insert prefetch (≤2 chunks buffered per table), so memory stays bounded.
+		/// <para>
+		/// All database writes serialize through a single write lock: the shared <see cref="DatabaseContext"/>
+		/// (EF Core) is not thread-safe, so inserts must never interleave. Fetches overlap freely.
+		/// </para>
+		/// <para>
+		/// Failure semantics: a shared linked CancellationTokenSource aborts sibling table pipelines promptly
+		/// when one table faults. The FIRST real exception surfaces to the caller — an
+		/// <see cref="OperationCanceledException"/> from a merely-cancelled sibling must not mask it. If every
+		/// task failed only via cancellation, that cancellation is rethrown so a cancelled/partial sync is
+		/// never reported as success.
+		/// </para>
+		/// </summary>
+		/// <returns>The total number of records written across all tables.</returns>
+		internal async Task<int> SyncTablesInParallelAsync(
+			IReadOnlyList<(string TableName, long ExpectedRows)> tables,
+			Func<string, CancellationToken, IAsyncEnumerable<List<Dictionary<string, object>>>> fetchTableAsync,
+			Func<string, List<Dictionary<string, object>>, CancellationToken, Task> insertChunkAsync,
+			IProgress<(string action, int progress)>? progress,
+			long totalRecordsToSync,
+			CancellationToken cancellationToken)
+		{
+			var concurrencyGate = new SemaphoreSlim(MaxParallelTableSyncs);
+			var writeLock = new SemaphoreSlim(1, 1);
+			using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+			var failures = new List<Exception>();
+			var failureLock = new object();
+			var progressLock = new object();
+			var recordsWritten = 0;
+
+			void Report(string action, int percentage)
+			{
+				// IProgress implementations are not thread-safe; table tasks report concurrently.
+				lock (progressLock)
+				{
+					progress?.Report((action, percentage));
+				}
+			}
+
+			async Task SyncOneTableAsync((string TableName, long ExpectedRows) table)
+			{
+				var slotAcquired = false;
+				try
+				{
+					await concurrencyGate.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+					slotAcquired = true;
+
+					var stopwatch = Stopwatch.StartNew();
+					var totalWrittenTable = 0;
+
+					Report($"Syncing data for table: {table.TableName} ({table.ExpectedRows} rows)...",
+						CalculatePercentage(recordsWritten, totalRecordsToSync));
+
+					await SyncChunksWithPrefetchAsync(
+						fetchTableAsync(table.TableName, linkedCts.Token),
+						async (dataChunk, ct) =>
+						{
+							Report($"Inserting data into table: {table.TableName} ({totalWrittenTable}/{table.ExpectedRows})...",
+								CalculatePercentage(recordsWritten, totalRecordsToSync));
+
+							// Serialize all database writes: only one table inserts at a time.
+							await writeLock.WaitAsync(ct).ConfigureAwait(false);
+							try
+							{
+								await insertChunkAsync(table.TableName, dataChunk, ct).ConfigureAwait(false);
+							}
+							finally
+							{
+								writeLock.Release();
+							}
+
+							totalWrittenTable += dataChunk.Count;
+							var written = Interlocked.Add(ref recordsWritten, dataChunk.Count);
+							Report($"Inserted {totalWrittenTable}/{table.ExpectedRows} records into table: {table.TableName}...",
+								CalculatePercentage(written, totalRecordsToSync));
+						},
+						linkedCts.Token).ConfigureAwait(false);
+
+					stopwatch.Stop();
+					var elapsedMs = stopwatch.ElapsedMilliseconds;
+					var rowsPerSecond = elapsedMs > 0 ? (long)(totalWrittenTable * 1000.0 / elapsedMs) : 0;
+					logger.LogInformation(
+						"Completed syncing table {TableName}: {ActualRows}/{ExpectedRows} records in {ElapsedMs} ms ({RowsPerSecond} rows/sec)",
+						table.TableName, totalWrittenTable, table.ExpectedRows, elapsedMs, rowsPerSecond);
+				}
+				catch (Exception ex)
+				{
+					lock (failureLock)
+					{
+						failures.Add(ex);
+					}
+
+					// Abort sibling table pipelines promptly so the whole sync fails fast.
+					await linkedCts.CancelAsync().ConfigureAwait(false);
+				}
+				finally
+				{
+					if (slotAcquired)
+					{
+						concurrencyGate.Release();
+					}
+				}
+			}
+
+			// All table tasks are started; the concurrency gate keeps only MaxParallelTableSyncs in flight.
+			var tableTasks = tables.Select(table => SyncOneTableAsync(table)).ToList();
+			await Task.WhenAll(tableTasks).ConfigureAwait(false);
+
+			lock (failureLock)
+			{
+				// Surface the first REAL failure: an OperationCanceledException from a sibling that was
+				// merely cancelled by the linked CTS must not mask the table's actual error.
+				var realFailure = failures.FirstOrDefault(exception => exception is not OperationCanceledException);
+				if (realFailure is not null)
+				{
+					throw realFailure;
+				}
+
+				// Every task failed only via cancellation (e.g. the caller cancelled the sync): rethrow the
+				// cancellation instead of reporting a partial sync as success.
+				if (failures.Count > 0)
+				{
+					throw failures[0];
+				}
+			}
+
+			return recordsWritten;
+		}
+
+		/// <summary>
+		/// Runs <paramref name="work"/> inside a SQLite performance pragma window. The perf pragmas are
+		/// set INSIDE the try and the defaults are restored in the finally block, so neither a failed
+		/// setup (e.g. locking_mode=EXCLUSIVE hitting "database is locked") nor a failed work run ever
+		/// leaves constraints off, synchronous=OFF, or an exclusive lock behind: Microsoft.Data.Sqlite
+		/// pools connections and connection-level pragmas persist on pooled connections, so unsafe state
+		/// would leak into later syncs on the same connection. Restoration is idempotent and its failures
+		/// are logged, never thrown — they must not mask the original exception.
+		/// </summary>
+		internal async Task RunInPragmaWindowAsync(
+			DatabaseContext databaseContext,
+			Func<Task> work,
+			CancellationToken cancellationToken,
+			bool fullSync = false)
+		{
+			try
+			{
+				await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
+				await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
+				await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
+
+				if (fullSync)
+				{
+					await databaseContext.ExecutePragma("PRAGMA cache_size = -65536;", cancellationToken); // Negative values are KiB: 64 MiB regardless of page size, mobile-safe
+					await databaseContext.ExecutePragma("PRAGMA locking_mode=EXCLUSIVE;", cancellationToken);
+					await databaseContext.ExecutePragma("PRAGMA temp_store =MEMORY;", cancellationToken);
+					await databaseContext.ExecutePragma("PRAGMA auto_vacuum=0;", cancellationToken);
+				}
+
+				await work();
+			}
+			finally
+			{
+				// CancellationToken.None: restoration is best-effort cleanup and must still run when the
+				// caller cancelled the sync (a cancelled token would skip it and strand unsafe pragmas).
+				try
+				{
+					await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", CancellationToken.None);
+					await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", CancellationToken.None);
+
+					if (fullSync)
+					{
+						await databaseContext.ExecutePragma("PRAGMA locking_mode=NORMAL;", CancellationToken.None);
+						await databaseContext.ExecutePragma("PRAGMA cache_size = -2000;", CancellationToken.None);
+						await databaseContext.ExecutePragma("PRAGMA temp_store =DEFAULT;", CancellationToken.None);
+						await databaseContext.ExecutePragma("PRAGMA auto_vacuum=FULL;", CancellationToken.None);
+					}
+				}
+				catch (Exception ex)
+				{
+					logger.LogWarning(ex, "Failed to restore default SQLite pragmas after the sync pragma window");
+				}
+			}
 		}
 
 		private SyncService.SyncServiceClient GetGrpcClient()
@@ -679,12 +978,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 			};
 		}
 
-		private async Task InsertDataAsync(DatabaseContext databaseContext, string tableName, List<Dictionary<string, object>> dataChunk, CancellationToken cancellationToken)
+		/// <summary>
+		/// Rows per multi-row INSERT statement. Caps at <see cref="insertBatchSize"/> normally, but shrinks
+		/// for wide tables so the statement stays below SQLite's SQLITE_MAX_VARIABLE_NUMBER (32,766) — each
+		/// row contributes <paramref name="columnCount"/> parameters. Extracted as a pure function so the
+		/// batching decision (the core performance property of the sync) is directly unit-testable.
+		/// </summary>
+		internal static int CalculateRowsPerBatch(int columnCount)
+			=> Math.Max(1, Math.Min(insertBatchSize, SqliteMaxVariableCount / columnCount));
+
+		internal async Task InsertDataAsync(DatabaseContext databaseContext, string tableName, List<Dictionary<string, object>> dataChunk, CancellationToken cancellationToken)
 		{
-			Console.WriteLine($"InsertDataAsync executing");
-
-			var stopwatch = System.Diagnostics.Stopwatch.StartNew(); // Start timing
-
 			// Early return if no data to insert
 			if (dataChunk.Count == 0)
 			{
@@ -694,29 +998,51 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 			try
 			{
+				var keys = dataChunk[0].Keys.ToArray();
+				var columns = string.Join(", ", keys.Select(key => $"\"{key}\""));
+
 				using var transaction = await databaseContext.Database.BeginTransactionAsync(cancellationToken);
-				var columns = string.Join(", ", dataChunk[0].Keys.Select(key => $"\"{key}\""));
-				using var connection = databaseContext.Database.GetDbConnection();
+				// Do not dispose the connection - it is owned by the DbContext.
+				var connection = databaseContext.Database.GetDbConnection();
 				using var command = connection.CreateCommand();
-				var parametersString = string.Join(", ", dataChunk[0].Keys.Select(key => $"${key}"));
-				command.CommandText = $"INSERT INTO \"{tableName}\" ({columns}) VALUES ({parametersString})";
 
-				var parameters = dataChunk[0].Keys.ToDictionary(
-					key => key,
-					key => new Microsoft.Data.Sqlite.SqliteParameter($"${key}", 0)
-				);
-				command.Parameters.AddRange(parameters.Values.ToArray());
-
-				foreach (var record in dataChunk)
+				// Insert in batches using multi-row VALUES statements to reduce per-row round trips.
+				// Generated parameter names are alphanumeric ($p0, $p1, ...) because SQLite parameter
+				// names are limited to alphanumeric tokens while column keys may contain other characters.
+				var rowsPerBatch = CalculateRowsPerBatch(keys.Length);
+				for (var batchStart = 0; batchStart < dataChunk.Count; batchStart += rowsPerBatch)
 				{
-					foreach (var key in record.Keys)
+					var batch = dataChunk.GetRange(batchStart, Math.Min(rowsPerBatch, dataChunk.Count - batchStart));
+
+					var valueTuples = new string[batch.Count];
+					var parameterIndex = 0;
+					for (var rowIndex = 0; rowIndex < batch.Count; rowIndex++)
 					{
-						var parameter = parameters[key];
-						if (parameter != null)
+						var placeholders = new string[keys.Length];
+						for (var keyIndex = 0; keyIndex < keys.Length; keyIndex++)
 						{
+							placeholders[keyIndex] = $"$p{parameterIndex++}";
+						}
+
+						valueTuples[rowIndex] = $"({string.Join(", ", placeholders)})";
+					}
+
+					command.Parameters.Clear();
+					// NOSONAR: only structural identifiers (table/column names from the trusted server sync stream) are interpolated;
+					// every value is fully parameterized ($p0, $p1, ...) — no user-controlled data reaches the SQL text.
+					command.CommandText = $"INSERT INTO \"{tableName}\" ({columns}) VALUES {string.Join(", ", valueTuples)}"; // NOSONAR
+
+					parameterIndex = 0;
+					foreach (var record in batch)
+					{
+						foreach (var key in keys)
+						{
+							var parameter = command.CreateParameter();
+							parameter.ParameterName = $"$p{parameterIndex++}";
 							object? parameterValue = ConvertValueForParameter(record[key]);
 							// Ensure we never pass null to NOT NULL columns - use empty string instead
 							parameter.Value = parameterValue ?? string.Empty;
+							command.Parameters.Add(parameter);
 						}
 					}
 
@@ -724,9 +1050,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 				}
 
 				await transaction.CommitAsync(cancellationToken);
-
-				stopwatch.Stop(); // Stop timing
-				Console.WriteLine($"InsertDataAsync executed in {stopwatch.ElapsedMilliseconds} ms");
 			}
 			catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 1)
 			{
@@ -746,12 +1069,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 		{
 			if (string.IsNullOrEmpty(jsonData))
 			{
-				Console.WriteLine("DeserializeData received empty or null JSON data.");
 				return [];
 			}
-
-			Console.WriteLine($"DeserializeData executing");
-			var stopwatch = System.Diagnostics.Stopwatch.StartNew(); // Start timing
 
 			if (string.IsNullOrWhiteSpace(jsonData))
 			{
@@ -782,9 +1101,6 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 						)
 					)
 					.ToList();
-
-				stopwatch.Stop(); // Stop timing
-				Console.WriteLine($"DeserializeData executed in {stopwatch.ElapsedMilliseconds} ms");
 
 				return result;
 			}
@@ -877,32 +1193,31 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Clients
 
 				await using var databaseContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-				// Enable performance optimizations
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=OFF;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=MEMORY;", cancellationToken);
-
-				progress?.Report(($"Clearing existing data in table: {tableName}...", 20));
-
-				// Clear existing data for the table
-				var deleteSql = $"DELETE FROM {tableName}";
-				await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
-
-				progress?.Report(($"Fetching latest data for table: {tableName}...", 40));
-
-				// Sync all data for this table
-				await foreach (var dataChunk in FetchDataAsync(grpcClient, tableName, cancellationToken))
+				// The clear + sync run inside a SQLite performance pragma window: the defaults are
+				// restored in a finally block even when the sync fails (the catch below rethrows —
+				// unsafe pragmas must not survive on the pooled connection).
+				await RunInPragmaWindowAsync(databaseContext, async () =>
 				{
-					progress?.Report(($"Inserting data into table: {tableName}...", 70));
-					await InsertDataAsync(databaseContext, tableName, dataChunk, cancellationToken);
-				}
+					progress?.Report(($"Clearing existing data in table: {tableName}...", 20));
 
-				progress?.Report(($"Finalizing sync for table: {tableName}...", 90));
+					// Clear existing data for the table
+					var deleteSql = $"DELETE FROM {tableName}"; // NOSONAR - the only caller (TaskStatus) passes the hard-coded table name "TaskRuns"; no external input reaches this SQL
+					await databaseContext.ExecuteSqlRawAsync(deleteSql, cancellationToken);
 
-				// Re-enable constraints and finalize
-				await databaseContext.ExecutePragma("PRAGMA foreign_keys=ON;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA synchronous=FULL;", cancellationToken);
-				await databaseContext.ExecutePragma("PRAGMA journal_mode=DELETE;", cancellationToken);
+					progress?.Report(($"Fetching latest data for table: {tableName}...", 40));
+
+					// Sync all data for this table
+					await SyncChunksWithPrefetchAsync(
+						FetchDataAsync(grpcClient, tableName, cancellationToken),
+						async (dataChunk, ct) =>
+						{
+							progress?.Report(($"Inserting data into table: {tableName}...", 70));
+							await InsertDataAsync(databaseContext, tableName, dataChunk, ct);
+						},
+						cancellationToken);
+
+					progress?.Report(($"Finalizing sync for table: {tableName}...", 90));
+				}, cancellationToken);
 
 				await sqlitePersistence.SaveChangesAsync();
 

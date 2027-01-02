@@ -1,5 +1,6 @@
 using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
 using GhostfolioSidekick.PortfolioViewer.WASM.Models;
+using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using Microsoft.AspNetCore.Components;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
@@ -8,6 +9,8 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 	{
 		[Inject] private NavigationManager Navigation { get; set; } = default!;
 		[Inject] private ITransactionService TransactionService { get; set; } = default!;
+		[Inject] private SyncStateService SyncState { get; set; } = default!;
+		[Inject] private SyncOrchestrator SyncOrchestrator { get; set; } = default!;
 
 		protected FilterState FilterStateInstance { get; set; } = new();
 		private List<string>? _cachedTransactionTypes;
@@ -37,11 +40,37 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 			// Subscribe to navigation changes
 			Navigation.LocationChanged += OnLocationChanged;
 
+			// Subscribe to the global sync state for the sync indicator + not-synced banner
+			SyncState.OnChanged += OnSyncStateChanged;
+
 			// Load transaction types for filtering
 			if (IsTransactionsPage && _cachedTransactionTypes == null)
 			{
 				await LoadTransactionTypesAsync();
 			}
+		}
+
+		private void OnSyncStateChanged()
+		{
+			_ = InvokeAsync(() =>
+			{
+				StateHasChanged();
+			});
+		}
+
+		private Task SyncNowAsync()
+		{
+			return SyncOrchestrator.StartSyncAsync();
+		}
+
+		private void NavigateToHome()
+		{
+			Navigation.NavigateTo("/");
+		}
+
+		private void DismissBanner()
+		{
+			SyncState.DismissBanner();
 		}
 
 		private async void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
@@ -77,6 +106,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Layout
 		public void Dispose()
 		{
 			Navigation.LocationChanged -= OnLocationChanged;
+			SyncState.OnChanged -= OnSyncStateChanged;
 		}
 	}
 }

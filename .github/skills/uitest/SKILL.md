@@ -16,8 +16,8 @@ Primary target:
 
 Core files/patterns:
 - `PlaywrightTestBase.cs` for browser lifecycle, login + sync setup, screenshots/videos, console logging. `DisposeAsync` automatically captures failure artifacts (screenshot/HTML/console log) using `TestContext.Current.TestState.Result` — no per-test try/catch needed.
-- `CustomWebApplicationFactory.cs` for Kestrel host, in-memory SQLite, seeded data, WASM publish-to-wwwroot bootstrap. The `dotnet build`/`dotnet publish` child processes use **bounded** `WaitForExit(TimeSpan)` (5min/10min) with `Kill(entireProcessTree: true)` on timeout — never revert to unbounded `WaitForExit()`, that previously caused whole-test-host hangs (see hangdump files historically found under `TestResults/`).
-- `WebApplicationFactoryCollection.cs` disables parallelization for shared DB safety.
+- `CustomWebApplicationFactory.cs` for Kestrel host, file-based SQLite (unique temp path per factory), seeded data, WASM publish-to-wwwroot bootstrap. The `dotnet build`/`dotnet publish` child processes use **bounded** `WaitForExit(TimeSpan)` (5min/10min) with `Kill(entireProcessTree: true)` on timeout — never revert to unbounded `WaitForExit()`, that previously caused whole-test-host hangs (see hangdump files historically found under `TestResults/`).
+- `WebApplicationFactoryCollection.cs` defines the collection model: a serial `WebApplicationFactory` collection (DisableParallelization, for auth/gating tests) plus two parallel collections (`UITests-Parallel-1/2`) that run concurrently. Safety rests on per-factory isolation: unique file-based SQLite path per factory (`Guid`), per-instance cached server address (dynamic port), a `lock`-gated once-publish for WASM and `Interlocked` one-shot artifact cleanup. Keep new test classes in an existing collection; do not add a third parallel collection without re-validating the shared-factory guards.
 - `PageObjects/BasePageObject.cs` for shared `WaitForPageLoadAsync` (any stable state visible → loading spinner gone; delegates to `PageRenderAssertions.WaitForStableStateAsync`; waits are wrapped in `.WaitAsync(ct)` for cancellation responsiveness), `ExecuteWithErrorCheckAsync` (auto Blazor error check), `CheckForBlazorErrorAsync`.
 - `PageRenderAssertions.cs` (test project root) — shared helper for the common "page rendered" tri-state assertion (`AssertRendered(pageName, hasRows, isEmpty, hasError)`) and `AssertSeededSymbolsWhenRowsPresentAsync(...)` for tightening checks against `TestDataSeeder` data only when rows are actually present. **Use these instead of copy-pasting `Assert.True(hasRows || isEmpty || hasError, ...)` blocks.**
 - `PageObjects/*` for page objects — all use `NavigateDirectAsync(string? relativePath = null, CancellationToken ct = default)`.
@@ -58,13 +58,29 @@ Use this skill when user asks any of:
    - If screenshot shows blank/partial render, correlate with `[Browser Console]` errors and `#blazor-error-ui`.
    - Keep screenshot path in failure summary so repro/debug starts from same visual state.
 
+## Standalone live verification (optional, stronger evidence)
+
+UITests already run the real API host + real browser in-process. When you need to verify the **actual deployment path** (the standalone ApiService `.exe` serving the staged WASM client from its own wwwroot), do this instead of building an ad-hoc harness:
+
+1. `dotnet build PortfolioViewer\PortfolioViewer.ApiService` — the `StageWasmClientForApiService` target publishes the WASM client into the project's wwwroot.
+2. Run `bin\Debug\net11.0\GhostfolioSidekick.PortfolioViewer.ApiService.exe` with:
+   - `WorkingDirectory` = the exe's directory (ApiService resolves wwwroot from `Directory.GetCurrentDirectory()` — running it from anywhere else serves no SPA).
+   - `DATABASE_PATH` = a temp dir (ApiService reads `BackupDatabaseFilePath` → `<dir>\ghostfolio_backup.db`; seed that exact file).
+   - `GHOSTFOLIO_ACCESTOKEN` = a test token (note the env-var spelling — `ACCESTOKEN`).
+   - `ASPNETCORE_URLS` = e.g. `http://127.0.0.1:5199`.
+3. Seed the DB via `DatabaseContext` + `Database.Migrate()` + minimal entities (Platform, Account, SymbolProfiles, Holdings with profiles, CalculatedSnapshots on one date) — mirror `TestDataSeeder` in the UITests project.
+4. Drive a real browser (Microsoft.Playwright, same version as `Directory.Packages.props`): log in via the `/login` form, then `localStorage.removeItem('lastSyncTime')` + reload to simulate "never synced"; gated pages must then show the server-data banner with real server rows, never the not-synced gate.
+5. Gotchas learned the hard way: redirect the child process's stdout/stderr **before** `BeginOutputReadLine()` (unredirected → the call throws and the un-killed child orphans, holding the port and the pipe); always kill the child in a `finally` guarded for "never started".
+
+Evidence to capture: banner text, rendered row count, `/api/data/holdings` payload, and EF lazy-load queries (`SELECT ... FROM SymbolProfiles WHERE HoldingId = @p`) in the API log.
+
 ## Authoring Rules
 
 - Reuse `PlaywrightTestBase` and call `SetupAsync()` unless test intentionally targets pre-login behavior.
 - Prefer page objects under `PageObjects/`; avoid raw selectors in test classes unless truly one-off.
 - Add stable waits (`WaitForSelectorAsync`, `WaitForURLAsync`) over sleeps/timeouts.
 - Keep assertions behavior-focused (visible state, no error UI, expected records loaded).
-- Preserve collection fixture model; do not enable parallel execution for this suite.
+- Preserve the collection fixture model (serial `WebApplicationFactory` + two parallel collections). `SetupAsync` waits for the app-initiated post-sync reload to settle (via the `forceBlazorReload` init-script trap + `SettleAppInitiatedReloadAsync`) — tests that sync must keep that wait, or their navigations race the reload ("Navigation interrupted by another navigation"). Fast-feedback iteration: set `GHOSTFOLIO_TEST_RETRY_ATTEMPTS=1` to skip the 3× retry on failures.
 - Use `base.WaitForPageLoadAsync([selectors], timeout, ct)` from `BasePageObject` (or `PageRenderAssertions.WaitForStableStateAsync(page, [selectors], timeout, ct)` outside page objects) — it waits for any stable state selector then confirms the loading spinner is gone.
 - Use `ExecuteWithErrorCheckAsync()` for navigation actions to auto-catch Blazor errors.
 - All page objects use `NavigateDirectAsync(string? relativePath = null, CancellationToken ct = default)` — pass full URL for absolute paths.

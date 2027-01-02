@@ -2,8 +2,11 @@ using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
 using GhostfolioSidekick.Database.Repository;
 using GhostfolioSidekick.PortfolioViewer.ApiService.AiServer;
+using GhostfolioSidekick.PortfolioViewer.ApiService.Auth;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
 using GhostfolioSidekick.PortfolioViewer.ServiceDefaults;
+using GhostfolioSidekick.PortfolioViewer.WASM.Data.Services;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
@@ -47,6 +50,13 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Add gRPC services
 			builder.Services.AddGrpc();
 
+			// SyncGrpcService is mapped via MapGrpcService<SyncGrpcService>() below. Grpc.AspNetCore resolves
+			// mapped service implementations per call from a per-call request scope, but the lifetime must be
+			// explicit: the service takes the SCOPED DatabaseContext, so a scoped registration guarantees one
+			// SyncGrpcService (and one DatabaseContext) per concurrent GetEntityData call — the EF DbContext is
+			// not thread-safe and must never be shared across concurrent calls.
+			builder.Services.AddScoped<SyncGrpcService>();
+
 			// Register configuration helper
 			builder.Services.AddSingleton<IApplicationSettings, ApplicationSettings>();
 			builder.Services.AddSingleton<IConfigurationHelper, ConfigurationHelper>();
@@ -75,20 +85,35 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 				var configHelper = serviceProvider.GetRequiredService<IConfigurationHelper>();
 				var connectionString = "Data Source=" + configHelper.GetConnectionStringBackup();
 				options.UseSqlite(connectionString);
+
+				// The shared WASM.Data services rely on lazy-loaded navigations (e.g. Holding.SymbolProfiles
+				// inside GetHoldingsInternallyAsync); without proxies those navigations stay empty and the
+				// data surface would silently return empty results. Mirrors the WASM app's registration.
+				options.UseLazyLoadingProxies();
 			});
 			builder.Services.AddDbContextFactory<DatabaseContext>((serviceProvider, options) =>
 			{
 				var configHelper = serviceProvider.GetRequiredService<IConfigurationHelper>();
 				var connectionString = "Data Source=" + configHelper.GetConnectionStringBackup();
 				options.UseSqlite(connectionString);
+				options.UseLazyLoadingProxies();
 			}, ServiceLifetime.Scoped);
 
-			// Add currency exchange services for server-side conversion
-			builder.Services.AddSingleton<MemoryCache>();
-			builder.Services.AddSingleton<IMemoryCache>(x => x.GetRequiredService<MemoryCache>());
+			// Server data surface (WASM.Data services + caching decorators + tax-report cache): extracted so
+			// the DI lifetimes are directly testable - the tax-report cache must stay SCOPED on the server.
+			builder.Services.AddServerDataSurface();
 
 			// Register currency services as scoped to avoid singleton dependency issues
 			builder.Services.AddScoped<ICurrencyExchange, CurrencyExchange>();
+
+			// Response compression: the server data surface (/api/data/*) serves large daily/time-series
+			// payloads to mobile clients over cellular — uncompressed they are a regression risk.
+			builder.Services.AddResponseCompression(options =>
+			{
+				options.EnableForHttps = true;
+				options.Providers.Add<BrotliCompressionProvider>();
+				options.Providers.Add<GzipCompressionProvider>();
+			});
 
 			builder.Services.AddControllers(options =>
 			{
@@ -129,10 +154,27 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService
 			// Configure the HTTP request pipeline.
 			app.UseExceptionHandler();
 
+			// Compress only the server data API (/api/data/*). The UseWhen branch leaves the rest of the
+			// pipeline untouched, so the SPA fallback ordering at the end is unaffected.
+			// Exception: /api/data/database (whole-database transfer) already returns a GZIP-compressed
+			// body WITHOUT a Content-Encoding header — the client decompresses explicitly with GZipStream.
+			// Re-compressing that incompressible blob would risk browser auto-decompression double-handling
+			// and waste CPU, so the transfer path is excluded from this branch.
+			app.UseWhen(
+				context => context.Request.Path.StartsWithSegments("/api/data", StringComparison.OrdinalIgnoreCase)
+					&& !context.Request.Path.StartsWithSegments("/api/data/database", StringComparison.OrdinalIgnoreCase),
+				branch => branch.UseResponseCompression());
+
 			// Use HTTPS redirection if needed
 			app.UseRouting();
 			// Enable gRPC-Web for browser compatibility
 			app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
+
+			// Server data surface guard: UNCONDITIONAL (independent of whether AI inference is enabled) and
+			// ordered before the controllers/static files/fallback, so an unauthenticated /api/data/* request
+			// can never fall through to UseStaticFiles/MapFallbackToFile (which would return index.html + 200).
+			// Shared extension so the tests exercise this exact code path (see DataApiAuthGuardExtensions).
+			app.UseDataApiAuthGuard();
 
 			if (app.Environment.IsDevelopment())
 			{

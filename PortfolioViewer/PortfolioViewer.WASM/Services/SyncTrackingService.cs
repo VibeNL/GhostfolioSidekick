@@ -17,9 +17,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services
 					return null;
 				}
 
-				if (DateTime.TryParse(storedValue, CultureInfo.InvariantCulture, out var lastSyncTime))
+				if (DateTime.TryParse(storedValue, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var lastSyncTime))
 				{
-					return lastSyncTime;
+					// Consumers compare against DateTime.UtcNow; normalize to UTC regardless of the
+					// stored Kind ("Z"-suffixed markers parse as UTC, legacy local ones are converted).
+					return lastSyncTime.ToUniversalTime();
 				}
 
 				return null;

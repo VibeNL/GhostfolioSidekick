@@ -18,7 +18,7 @@ public static class AiUiTestGate
 		string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
 }
 
-[Collection("WebApplicationFactory")]
+[Collection("UITests-Parallel-2")]
 public class AiChatTests(CustomWebApplicationFactory fixture, BrowserFixture browserFixture) : PlaywrightTestBase(fixture, browserFixture)
 {
 	private static readonly TimeSpan ModelLoadTimeout = TimeSpan.FromMinutes(15);

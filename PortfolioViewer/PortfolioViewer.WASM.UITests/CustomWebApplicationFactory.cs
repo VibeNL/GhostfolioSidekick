@@ -17,20 +17,41 @@ namespace PortfolioViewer.WASM.UITests
 	// https://danieldonbavand.com/2022/06/13/using-playwright-with-the-webapplicationfactory-to-test-a-blazor-application/
 	public class CustomWebApplicationFactory : WebApplicationFactory<GhostfolioSidekick.PortfolioViewer.ApiService.Program>
 	{
-		private static bool _isInitiated = false;
+		private static readonly object PublishGate = new();
+		private static bool _wasmEnsured;
 
 		public const string TestAccessToken = "test-token-12345";
 		private IHost? _host;
 		private Microsoft.Data.Sqlite.SqliteConnection _connection;
 		private readonly string _dbPath;
 
+		/// <summary>
+		/// Mirrors the production Features:DatabaseTransfer:Enabled flag. Default true — the transfer
+		/// endpoint serves the seeded database, so the default UI-test sync exercises the whole-database
+		/// transfer path. Set to false BEFORE the first host access to make the endpoint decline with
+		/// 503 and force the gRPC row-sync fallback (used by the partial-sync sweep tests).
+		/// This must be a property, not a constructor parameter: the factory is also an xUnit
+		/// collection fixture, and xUnit cannot resolve constructor arguments for fixtures.
+		/// </summary>
+		public bool DatabaseTransferEnabled { get; set; } = true;
+
 		public CustomWebApplicationFactory()
 		{
-			if (!_isInitiated)
+			// Ensure WASM publish/copy target is executed (once per run). Serialize rather than skip:
+			// later factories must WAIT for the first publish to finish — their Kestrel serves the same
+			// ApiService wwwroot, and starting while it is being deleted/recreated would serve missing
+			// _framework assets (404s) in the parallel collections.
+			// The gate is marked ATTEMPTED before running (not after): if the publish fails or times
+			// out, later collections must not each retry the full multi-minute build/publish — the
+			// first factory's exception surfaces the problem loudly, the others proceed with whatever
+			// wwwroot exists.
+			lock (PublishGate)
 			{
-				_isInitiated = true;
-				// Ensure WASM publish/copy target is executed
-				EnsureWasmPublishedToApiStaticFiles();
+				if (!_wasmEnsured)
+				{
+					_wasmEnsured = true;
+					EnsureWasmPublishedToApiStaticFiles();
+				}
 			}
 
 			// Use a file-based SQLite database so EF Core migrations can be applied properly.
@@ -43,9 +64,11 @@ namespace PortfolioViewer.WASM.UITests
 			_connection.Open();
 		}
 
-		// Cache the first Kestrel server address across instances to avoid per-test host restart
-		private static string? _cachedServerAddress;
-		private static readonly object _addressLock = new();
+		// Cache the Kestrel server address for THIS factory instance (each parallel collection gets its
+		// own factory + its own dynamic-port Kestrel, so the address must not be shared across instances —
+		// a static cache would point later collections at a disposed server).
+		private string? _cachedServerAddress;
+		private readonly object _addressLock = new();
 
 		public string ServerAddress
 		{
@@ -80,11 +103,22 @@ namespace PortfolioViewer.WASM.UITests
 														.UseKestrel()
 														.UseUrls("http://127.0.0.1:0") // Use dynamic port (0 = auto-select available port)
 														.UseSetting("ASPNETCORE_ENVIRONMENT", "Production")
+														// Mirror the production whole-database-transfer feature flag: true keeps the
+														// endpoint serving the seeded DB (default sync = transfer path), false makes it
+														// decline with 503 so the client falls back to gRPC row-sync.
+														.UseSetting("Features:DatabaseTransfer:Enabled", DatabaseTransferEnabled ? "true" : "false")
 															.ConfigureServices(services =>
 															{
 																// Replace IApplicationSettings with a mock that provides the test token
 																Mock<IApplicationSettings> mockSettings = new();
 																_ = mockSettings.Setup(x => x.GhostfolioAccessToken).Returns(TestAccessToken);
+
+																// Point the backup database path at the seeded test database so the
+																// whole-database transfer endpoint (GET /api/data/database) actually works —
+																// matching production, where the backup path is the live server database.
+																// Without this the mock returns null, the endpoint 500s, and every sync
+																// silently takes the row-based fallback without exercising the transfer path.
+																_ = mockSettings.Setup(x => x.BackupDatabaseFilePath).Returns(_dbPath);
 
 																// Remove existing registration and add our mock
 																ServiceDescriptor? descriptor = services.SingleOrDefault(d => d.ServiceType == typeof(IApplicationSettings));
@@ -109,16 +143,22 @@ namespace PortfolioViewer.WASM.UITests
 
 																// Register file-based SQLite database for testing
 																// Important: Share the same connection across all DbContext instances
-																// to ensure the database persists
+																// to ensure the database persists.
+																// Lazy-loading proxies must be enabled to mirror the ApiService
+																// production registration (shared WASM.Data services rely on them).
 																var connectionString = $"Data Source={_dbPath}";
 																_ = services.AddDbContext<DatabaseContext>(options =>
-																	_ = options.UseSqlite(connectionString),
-																	ServiceLifetime.Scoped);
+																{
+																	_ = options.UseSqlite(connectionString);
+																	options.UseLazyLoadingProxies();
+																}, ServiceLifetime.Scoped);
 
 																// Also register DbContextFactory with the same connection
 																_ = services.AddDbContextFactory<DatabaseContext>(options =>
-																	_ = options.UseSqlite(connectionString),
-																	ServiceLifetime.Scoped);
+																{
+																	_ = options.UseSqlite(connectionString);
+																	options.UseLazyLoadingProxies();
+																}, ServiceLifetime.Scoped);
 															}));
 
 
@@ -199,6 +239,8 @@ namespace PortfolioViewer.WASM.UITests
 				{
 					try { buildProc.Kill(entireProcessTree: true); } catch { /* best effort */ }
 					Console.WriteLine("[EnsureWasmPublishedToApiStaticFiles] WASM pre-build process timed out after 5 minutes and was killed.");
+					Console.WriteLine("[EnsureWasmPublishedToApiStaticFiles] stdout: " + stdOutTask.Result);
+					Console.WriteLine("[EnsureWasmPublishedToApiStaticFiles] stderr: " + stdErrTask.Result);
 				}
 				else
 				{
@@ -206,9 +248,11 @@ namespace PortfolioViewer.WASM.UITests
 					Console.WriteLine(stdErrTask.Result);
 				}
 			}
-			catch
+			catch (Exception ex)
 			{
-				// Build failure is non-fatal — proceed with whatever is in wwwroot
+				// Build failure is non-fatal — proceed with whatever is in wwwroot, but say why: a
+				// compile error here otherwise surfaces later only as mysterious UI-test 404s.
+				Console.WriteLine($"[EnsureWasmPublishedToApiStaticFiles] WASM pre-build failed ({ex.Message}); proceeding with existing wwwroot.");
 			}
 
 			var apiDebugWwwroot = Path.Combine(solutionDir, "PortfolioViewer", "PortfolioViewer.ApiService", "wwwroot");

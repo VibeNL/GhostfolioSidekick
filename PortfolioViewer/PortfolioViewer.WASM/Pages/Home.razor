@@ -59,7 +59,7 @@ else
             </h1>
             @if (LastSyncTime.HasValue)
             {
-                <small class="text-muted">Last updated: @LastSyncTime.Value.ToString("dd/MM/yyyy HH:mm") (@GetTimeSinceLastSync())</small>
+                <small class="text-muted">Last updated: @LastSyncTime.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm") (@GetTimeSinceLastSync())</small>
             }
             else
             {

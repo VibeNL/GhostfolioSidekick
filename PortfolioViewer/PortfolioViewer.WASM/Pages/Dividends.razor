@@ -2,6 +2,8 @@
 
 <PageTitle>Dividends</PageTitle>
 
+<DataReadinessGuard>
+
 <div class="container-fluid">
     @if (!isLoading && dividends != null && dividends.Any())
     {
@@ -180,3 +182,5 @@
 	</div>
 	<div class="modal-backdrop fade show"></div>
 }
+
+</DataReadinessGuard>

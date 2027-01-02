@@ -15,9 +15,11 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		[Inject] private IJSRuntime JSRuntime { get; set; } = default!;
 
-		[Inject] private ISyncTrackingService SyncTrackingService { get; set; } = default!;
+		[Inject] private SyncStateService SyncState { get; set; } = default!;
 
-		[Inject] private IWakeLockService WakeLockService { get; set; } = default!;
+		[Inject] private SyncOrchestrator SyncOrchestrator { get; set; } = default!;
+
+		[Inject] private ScopeTransitionReloader ScopeTransition { get; set; } = default!;
 
 		[Inject] private IVersionService VersionService { get; set; } = default!;
 
@@ -30,12 +32,20 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 		private IJSObjectReference? mermaidmodule;
 		private Timer? refreshTimer;
 		private Timer? versionCheckTimer;
+		private ProgressRenderThrottler? _progressRenderThrottler;
+		private ProgressRenderThrottler progressRenderThrottler => _progressRenderThrottler ??= new(() => InvokeAsync(StateHasChanged));
 
-		private string CurrentAction = "Idle";
-		private int Progress;
-		private bool IsSyncing;
-		private DateTime? LastSyncTime;
-		private bool IsWakeLockActive;
+		// Sync/sync-progress state is owned by the singleton SyncStateService (driven by SyncOrchestrator);
+		// delete-all-data progress stays page-local and is rendered through the throttler below.
+		private bool IsDeletingData;
+		private string DeleteCurrentAction = "Deleting all data...";
+		private int DeleteProgress;
+
+		private bool IsSyncing => SyncState.IsSyncing || IsDeletingData;
+		private string CurrentAction => IsDeletingData ? DeleteCurrentAction : SyncState.CurrentAction;
+		private int Progress => IsDeletingData ? DeleteProgress : SyncState.ProgressPercent;
+		private DateTime? LastSyncTime => SyncState.LastSyncCompletedAt;
+		private bool IsWakeLockActive => SyncState.ScreenWakeLockActive;
 
 		private string _statusMessage = string.Empty;
 		private bool _isError;
@@ -48,6 +58,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		private bool IsLoading = true;
 		private bool IsReloading;
+
+		/// <summary>One-shot guard so a terminal sync transition is handled exactly once per run.</summary>
+		private bool _syncTransitionHandled;
 
 		// Dashboard KPI data
 		private List<HoldingDisplayModel> Holdings { get; set; } = [];
@@ -88,59 +101,19 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		private async Task StartSync(bool forceFullSync)
 		{
-			IsSyncing = true;
-			CurrentAction = forceFullSync ? "Starting full sync..." : "Starting sync...";
-			Progress = 0;
 			_statusMessage = string.Empty;
 
-			// Request wake lock to keep screen active during sync
-			var wakeLockRequested = await WakeLockService.RequestWakeLockAsync();
-			if (wakeLockRequested)
+			// The orchestrator owns the whole run: single-flight, wake lock, progress mapping into
+			// SyncStateService (throttled), last-sync persistence and final state transitions.
+			await SyncOrchestrator.StartSyncAsync(forceFullSync);
+
+			// Reload dashboard KPIs so the page reflects whatever data now exists locally.
+			await LoadDashboardDataAsync();
+
+			_isError = SyncState.Phase == SyncPhase.Failed;
+			if (_isError)
 			{
-				IsWakeLockActive = true;
-				StateHasChanged();
-			}
-
-			var progress = new Progress<(string action, int progress)>(update =>
-			{
-				CurrentAction = update.action;
-				Progress = update.progress;
-				StateHasChanged(); // Update the UI
-			});
-
-			try
-			{
-				// Currency conversion is now handled on the server side
-				await PortfolioClient.SyncPortfolio(progress, forceFullSync);
-
-				// Update the last sync time after successful completion
-				var now = DateTime.Now;
-				await SyncTrackingService.SetLastSyncTimeAsync(now);
-				LastSyncTime = now;
-
-				// Reload dashboard KPIs after sync
-				await LoadDashboardDataAsync();
-
-				_isError = false;
-			}
-			catch (Exception ex)
-			{
-				_statusMessage = $"Sync failed: {ex.Message}";
-				_isError = true;
-			}
-			finally
-			{
-				// Release wake lock when sync is complete
-				if (IsWakeLockActive)
-				{
-					await WakeLockService.ReleaseWakeLockAsync();
-					IsWakeLockActive = false;
-				}
-
-				IsSyncing = false;
-				CurrentAction = "Idle";
-				Progress = 0;
-				StateHasChanged();
+				_statusMessage = $"Sync failed: {SyncState.LastError}";
 			}
 		}
 
@@ -164,24 +137,25 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				return;
 			}
 
-			IsSyncing = true;
-			CurrentAction = "Deleting all data...";
-			Progress = 0;
+			IsDeletingData = true;
+			DeleteCurrentAction = "Deleting all data...";
+			DeleteProgress = 0;
 			_statusMessage = string.Empty;
 
 			var progress = new Progress<(string action, int progress)>(update =>
 			{
-				CurrentAction = update.action;
-				Progress = update.progress;
-				StateHasChanged(); // Update the UI
+				DeleteCurrentAction = update.action;
+				DeleteProgress = update.progress;
+				progressRenderThrottler.Report(); // Coalesced UI update (at most once per ~250 ms)
 			});
 
 			try
 			{
 				await PortfolioClient.DeleteAllData(progress);
 
-				// Clear the last sync time
-				LastSyncTime = null;
+				// Reset the global sync state (LocalDataReady=false, phase Idle) and clear the
+				// persisted last-sync marker through the orchestrator.
+				await SyncOrchestrator.NotifyDataDeletedAsync();
 
 				// Reload dashboard data to refresh the UI
 				await LoadDashboardDataAsync();
@@ -196,9 +170,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			}
 			finally
 			{
-				IsSyncing = false;
-				CurrentAction = "Idle";
-				Progress = 0;
+				IsDeletingData = false;
+				DeleteCurrentAction = "Idle";
+				DeleteProgress = 0;
+
+				// No trailing StateHasChanged: this is an async @onclick handler, so Blazor re-renders
+				// automatically on completion. (The only re-throw path — the confirm() JS interop — runs
+				// before any state mutation here, so no render is ever needed from this block.)
 			}
 		}
 
@@ -253,6 +231,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 		private async Task LoadDashboardDataAsync()
 		{
+			// A sync run rewrites the local database (a full sync clears the tables before inserting
+			// replacement chunks; a partial sync deletes rows since the last sync). Reading the
+			// SQLite tables while that is in flight can capture a cleared or partially repopulated
+			// snapshot, so defer KPI loading until the run finishes — the SyncStateService event
+			// handler refreshes the dashboard on completion. The sync controls live outside this
+			// method and stay available during the run.
+			if (SyncState.IsSyncing)
+			{
+				return;
+			}
+
 			try
 			{
 				Holdings = await HoldingsDataService.GetHoldingsAsync();
@@ -308,8 +297,13 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 				// Ignore migration status errors (API may be unavailable)
 			}
 
-			// Load the last sync time when the component initializes
-			LastSyncTime = await SyncTrackingService.GetLastSyncTimeAsync();
+			// Last-sync state comes from the global SyncStateService (initialized from localStorage at startup).
+			// The shared ScopeTransitionReloader captures the readiness baseline at mount and forces the
+			// app-wide reload when a transition flips the sticky DataScopeSelector decision — the same
+			// implementation DataReadinessGuard uses for gated pages (Home is deliberately NOT wrapped
+			// in the guard because it hosts the sync UI).
+			ScopeTransition.CaptureBaseline();
+			SyncState.OnChanged += OnSyncStateChanged;
 
 			// Load dashboard KPI data
 			await LoadDashboardDataAsync();
@@ -366,11 +360,49 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 			}
 		}
 
+		private void OnSyncStateChanged()
+		{
+			if (SyncState.IsSyncing)
+			{
+				// A run is in flight: dashboard reads are suppressed (see LoadDashboardDataAsync) and
+				// the next terminal transition must be handled once when it finishes.
+				_syncTransitionHandled = false;
+				_ = InvokeAsync(StateHasChanged);
+				return;
+			}
+
+			// Readiness-transition detection (sync completion / data deletion vs. the mount-time
+			// baseline) and the forced app-wide reload live in the shared ScopeTransitionReloader,
+			// which Home injects alongside the guard — one implementation, one failure handling.
+			// Home's own job here is only the KPI refresh when a run reaches a terminal phase.
+			var terminal = SyncState.Phase == SyncPhase.Completed || SyncState.Phase == SyncPhase.Failed;
+			if (terminal && !_syncTransitionHandled)
+			{
+				_syncTransitionHandled = true;
+				_ = HandleSyncTransitionAsync();
+			}
+
+			_ = InvokeAsync(StateHasChanged);
+		}
+
+		private async Task HandleSyncTransitionAsync()
+		{
+			// The run finished: refresh the KPIs against the now-settled database (reads were
+			// suppressed while the tables were being rewritten). After a failed run the local
+			// database may be empty or partial, so the refreshed snapshot is shown next to the
+			// failure status rather than trusted as complete.
+			await LoadDashboardDataAsync();
+
+			await InvokeAsync(StateHasChanged);
+		}
+
 		public void Dispose()
 		{
+			SyncState.OnChanged -= OnSyncStateChanged;
 			mermaidmodule?.DisposeAsync();
 			refreshTimer?.Dispose();
 			versionCheckTimer?.Dispose();
+			_progressRenderThrottler?.Dispose();
 		}
 	}
 }

@@ -35,7 +35,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM
 			}
 		}
 
-		public async Task SaveChangesAsync()
+		// Virtual so unit tests can intercept the IndexedDB mirror (Moq cannot proxy non-virtual
+		// methods); the database-snapshot transfer relies on this to persist the swapped file.
+		public virtual async Task SaveChangesAsync()
 		{
 			try
 			{

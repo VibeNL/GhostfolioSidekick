@@ -4,7 +4,7 @@ using GhostfolioSidekick.Tools.TestUtilities;
 
 namespace PortfolioViewer.WASM.UITests;
 
-[Collection("WebApplicationFactory")]
+[Collection("UITests-Parallel-1")]
 public class PageNavigationTests(CustomWebApplicationFactory fixture, BrowserFixture browserFixture) : PlaywrightTestBase(fixture, browserFixture)
 {
 	[Fact]

@@ -4,7 +4,7 @@ using GhostfolioSidekick.Tools.TestUtilities;
 
 namespace PortfolioViewer.WASM.UITests;
 
-[Collection("WebApplicationFactory")]
+[Collection("UITests-Parallel-2")]
 public class PriceTargetsTests(CustomWebApplicationFactory fixture, BrowserFixture browserFixture) : PlaywrightTestBase(fixture, browserFixture)
 {
 	[Fact]

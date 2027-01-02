@@ -1,0 +1,20 @@
+/* Slim sync progress strip — shown above the server data while a sync runs in server scope.
+   It sits in the normal content flow (no fixed/sticky positioning), so it never covers the
+   content or traps scrolling; it is a thin bar + small caption, not a panel or modal. */
+.data-readiness-sync-strip {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	padding: 0.5rem 0;
+}
+
+/* Thin track instead of Bootstrap's default 1rem-tall progress bar. The scoped attribute
+   selector gives this higher specificity than the global Bootstrap rule, so no !important. */
+.data-readiness-sync-strip .progress {
+	height: 0.25rem;
+	border-radius: 0.25rem;
+}
+
+.data-readiness-sync-caption {
+	font-size: 0.8125rem;
+}

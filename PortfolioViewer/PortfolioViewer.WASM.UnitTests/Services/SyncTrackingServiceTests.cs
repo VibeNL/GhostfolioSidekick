@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using GhostfolioSidekick.PortfolioViewer.WASM.Services;
 using Microsoft.JSInterop;
+using Microsoft.JSInterop.Infrastructure;
 using Moq;
 
 namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
@@ -34,7 +35,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task GetLastSyncTimeAsync_WhenValidStoredValue_ReturnsDateTime()
 		{
 			// Arrange
-			var expectedDate = DateTime.Now;
+			var expectedDate = DateTime.UtcNow;
 			var isoString = expectedDate.ToString("O");
 			_jsRuntimeMock.Setup(js => js.InvokeAsync<string?>(It.IsAny<string>(), It.IsAny<object?[]?>()))
 						 .ReturnsAsync(isoString);
@@ -65,16 +66,15 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task SetLastSyncTimeAsync_CallsLocalStorageSetItem()
 		{
 			// Arrange
-			var syncTime = DateTime.Now;
+			var syncTime = DateTime.UtcNow;
 
 			// Act
 			await _syncTrackingService.SetLastSyncTimeAsync(syncTime);
 
 			// Assert
-			// The InvokeVoidAsync extension delegates to the interface method InvokeAsync<object>, which is what Moq must target; BL0010 does not apply inside mock expressions.
-#pragma warning disable BL0010
-			_jsRuntimeMock.Verify(js => js.InvokeAsync<object>(It.IsAny<string>(), It.IsAny<object?[]?>()), Times.Once);
-#pragma warning restore BL0010
+			// InvokeVoidAsync dispatches the interface method InvokeAsync<IJSVoidResult> (Microsoft.JSInterop.Infrastructure);
+			// Moq ignores generic type arguments when matching, so the setup must use the exact dispatched signature.
+			_jsRuntimeMock.Verify(js => js.InvokeAsync<IJSVoidResult>(It.IsAny<string>(), It.IsAny<object?[]?>()), Times.Once);
 		}
 
 		[Fact]
@@ -95,7 +95,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task HasEverSyncedAsync_WhenValidStoredValue_ReturnsTrue()
 		{
 			// Arrange
-			var isoString = DateTime.Now.ToString("O");
+			var isoString = DateTime.UtcNow.ToString("O");
 			_jsRuntimeMock.Setup(js => js.InvokeAsync<string?>(It.IsAny<string>(), It.IsAny<object?[]?>()))
 						 .ReturnsAsync(isoString);
 
@@ -124,11 +124,10 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.UnitTests.Services
 		public async Task SetLastSyncTimeAsync_WhenJSRuntimeThrows_DoesNotThrow()
 		{
 			// Arrange
-			var syncTime = DateTime.Now;
-			// The InvokeVoidAsync extension delegates to the interface method InvokeAsync<object>, which is what Moq must target; BL0010 does not apply inside mock expressions.
-#pragma warning disable BL0010
-			_jsRuntimeMock.Setup(js => js.InvokeAsync<object>(It.IsAny<string>(), It.IsAny<object?[]?>()))
-#pragma warning restore BL0010
+			var syncTime = DateTime.UtcNow;
+			// InvokeVoidAsync dispatches InvokeAsync<IJSVoidResult>; Moq ignores generic type arguments, so an
+			// InvokeAsync<object> setup would hijack the call and fail the return-type cast instead of throwing.
+			_jsRuntimeMock.Setup(js => js.InvokeAsync<IJSVoidResult>(It.IsAny<string>(), It.IsAny<object?[]?>()))
 						 .ThrowsAsync(new InvalidOperationException());
 
 			// Act

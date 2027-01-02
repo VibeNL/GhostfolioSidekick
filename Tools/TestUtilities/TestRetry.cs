@@ -12,7 +12,25 @@ namespace GhostfolioSidekick.Tools.TestUtilities
 	{
 		public const int DefaultMaxAttempts = 3;
 
-		public static void Run(Action test, int maxAttempts = DefaultMaxAttempts)
+		/// <summary>
+		/// Effective default attempt count. Set the environment variable
+		/// <c>GHOSTFOLIO_TEST_RETRY_ATTEMPTS</c> to 1 for a fast-feedback run that does not retry flaky
+		/// failures (e.g. local UI iteration); unset or invalid keeps the default of 3.
+		/// </summary>
+		public static int DefaultMaxAttemptsEffective => ResolveDefaultMaxAttempts();
+
+		private static int ResolveDefaultMaxAttempts()
+		{
+			var raw = Environment.GetEnvironmentVariable("GHOSTFOLIO_TEST_RETRY_ATTEMPTS");
+			if (int.TryParse(raw, out var attempts) && attempts >= 1)
+			{
+				return attempts;
+			}
+
+			return DefaultMaxAttempts;
+		}
+
+		public static void Run(Action test, int? maxAttempts = null)
 		{
 			RunAsync(() =>
 			{
@@ -21,22 +39,27 @@ namespace GhostfolioSidekick.Tools.TestUtilities
 			}, maxAttempts).GetAwaiter().GetResult();
 		}
 
-		public static async Task<bool> RunAsync(Func<Task> test, int maxAttempts = DefaultMaxAttempts)
+		public static async Task<bool> RunAsync(Func<Task> test, int? maxAttempts = null)
 		{
-			for (var attempt = 1; attempt <= maxAttempts; attempt++)
+			// An explicit maxAttempts always wins. Only when the caller passes nothing (null) does the
+			// environment variable override the default — so setting GHOSTFOLIO_TEST_RETRY_ATTEMPTS=1 for a
+			// fast-feedback run never silently changes a test that deliberately pins its own attempt count.
+			var attempts = maxAttempts ?? ResolveDefaultMaxAttempts();
+
+			for (var attempt = 1; attempt <= attempts; attempt++)
 			{
 				try
 				{
 					await test();
 					return true;
 				}
-				catch (Exception ex) when (attempt < maxAttempts && ex is not OperationCanceledException)
+				catch (Exception ex) when (attempt < attempts && ex is not OperationCanceledException)
 				{
 					await Console.Error.WriteLineAsync($"[TestRetry] Attempt {attempt} failed ({ex.GetType().Name}: {ex.Message}), retrying...");
 				}
 			}
 
-			// Only reachable when maxAttempts < 1; otherwise the final attempt's exception rethrows.
+			// Only reachable when attempts < 1; otherwise the final attempt's exception rethrows.
 			return false;
 		}
 	}

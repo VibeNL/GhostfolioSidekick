@@ -12,13 +12,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Net.Http.Json;
+using System.Text.RegularExpressions;
 using Testcontainers.PostgreSql;
 using Testcontainers.Redis;
 
 namespace GhostfolioSidekick.IntegrationTests
 {
 	[Collection("IntegrationTest")]
-	public class IntegrationTestBasic : IAsyncLifetime
+	public partial class IntegrationTestBasic : IAsyncLifetime
 	{
 		private const bool ReuseContainers = false;
 		private const string TestContainerHostName = "host.testcontainers.internal";
@@ -34,6 +35,13 @@ namespace GhostfolioSidekick.IntegrationTests
 		private const int ReditPort = 6379;
 		private const int PostgresPort = 5432;
 		private const int GhostfolioPort = 3333;
+
+		// Digit-boundary match for a 401 status: a bare Contains("401") false-positives on decimal
+		// amounts (e.g. "0.246401999..." contains "401"), which made the unauthorized-log filter flaky
+		// whenever the live exchange rate happened to produce those digits. The comma guard covers
+		// thousands-grouped amounts ("1,401.99"). Generated at compile time (SYSLIB1045).
+		[GeneratedRegex(@"(?<![\d,])401(?!\d)")]
+		private static partial Regex Unauthorized401Regex();
 
 		private PostgreSqlContainer postgresContainer = default!;
 		private INetwork network = default!;
@@ -102,8 +110,8 @@ namespace GhostfolioSidekick.IntegrationTests
 
 			_ = testLogger.IsTriggered.Should().BeTrue(because: "non-admin sync must complete without admin endpoint errors");
 
-			// Verify no unauthorized/401 errors in logs
-			var unauthorizedMessages = testLogger.Messages.Where(m => m.Contains("401") || m.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase)).ToList();
+			// Verify no unauthorized/401 errors in logs (digit-boundary regex — see Unauthorized401Regex).
+			var unauthorizedMessages = testLogger.Messages.Where(m => Unauthorized401Regex().IsMatch(m) || m.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase)).ToList();
 			unauthorizedMessages.Should().BeEmpty(because: "non-admin sync should not produce any unauthorized errors");
 
 			// Verify accounts exist (AccountExistsAsync uses api/v1/account which works for non-admin).

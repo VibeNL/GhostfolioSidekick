@@ -57,7 +57,9 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Pages
 
 			if (!string.IsNullOrEmpty(Symbol))
 			{
-				// Canonicalize symbol using mapping service
+				// Canonicalize symbol using mapping service. Identifier mappings are local-only (no server
+				// route): in server mode the lookup misses and the page proceeds with the raw symbol —
+				// optional redirection, not primary content, so the page stays out of LocalOnly gating.
 				if (_holdingIdentifierMappingService != null)
 				{
 					var mapping = await _holdingIdentifierMappingService.GetHoldingIdentifierMappingAsync(Symbol);

@@ -16,6 +16,8 @@
 		<ProjectReference Include="..\..\Model\Model.csproj" />
 		<ProjectReference Include="..\PortfolioViewer.Common\PortfolioViewer.Common.csproj" />
 		<ProjectReference Include="..\PortfolioViewer.ServiceDefaults\PortfolioViewer.ServiceDefaults.csproj" />
+		<!-- Server data surface: ApiService reuses the WASM data services (WASM.Data references only Database — no cycle) against the server DB. NOTE: this project now has TWO sibling-project references — keep both: the PortfolioViewer.WASM one below is ReferenceOutputAssembly="false" and exists only for wwwroot staging; this one provides the actual data-service assemblies. -->
+		<ProjectReference Include="..\PortfolioViewer.WASM.Data\PortfolioViewer.WASM.Data.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
