@@ -5,6 +5,7 @@ using System.Text;
 using AwesomeAssertions;
 using GhostfolioSidekick.Configuration;
 using GhostfolioSidekick.Database;
+using GhostfolioSidekick.Model.Accounts;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Auth;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Controllers;
 using GhostfolioSidekick.PortfolioViewer.ApiService.Services;
@@ -27,7 +28,8 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 	/// ships, real controllers, and a real seeded SQLite database file (seeding pattern from
 	/// SyncGrpcServiceTests.TestDb) so the endpoint's snapshot runs against actual SQLite semantics.
 	/// Contract under test: 200 → application/octet-stream body that is exactly ONE GZIP layer over a
-	/// valid SQLite file; 401 without token; 500 when the snapshot fails (no path leakage).
+	/// valid SQLite file; 401 without token; source selection between the backup and the main database
+	/// (empty backup + populated main → main is served); 503 when NO candidate holds data (no path leakage).
 	/// </summary>
 	public class DatabaseTransferControllerTests : IAsyncLifetime, IAsyncDisposable
 	{
@@ -41,7 +43,11 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 
 		private string _databasePath = null!;
 
-		// Kept as a field so the snapshot-failure test can re-setup the path to a missing file without
+		// Main database path (source-selection fallback candidate). Points at a MISSING file by default so
+		// the seeded backup remains the only candidate with data in the default tests.
+		private string _mainDatabasePath = null!;
+
+		// Kept as a field so the source-selection tests can re-setup the candidate paths without
 		// rebuilding the pipeline (Moq: a later Setup replaces the earlier behavior; xUnit runs methods
 		// of a class sequentially, so re-setup/restore is safe).
 		private Mock<IConfigurationHelper> _configurationHelper = null!;
@@ -51,12 +57,18 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 			// Seed a real SQLite database file with the DatabaseContext schema so the snapshot contains a
 			// known table we can verify after decompression.
 			_databasePath = Path.Combine(Path.GetTempPath(), $"apitest_db_{Guid.NewGuid():N}.db");
+			_mainDatabasePath = Path.Combine(Path.GetTempPath(), $"apitest_main_{Guid.NewGuid():N}.db");
 			var options = new DbContextOptionsBuilder<DatabaseContext>()
 				.UseSqlite($"Data Source={_databasePath}")
 				.Options;
 			using (var context = new DatabaseContext(options))
 			{
 				await context.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+
+				// The endpoint only serves databases holding at least one row in a core table
+				// (server-side data check), so the seed must contain a real marker row.
+				context.Platforms.Add(new Platform("seed-marker-platform"));
+				await context.SaveChangesAsync(TestContext.Current.CancellationToken);
 			}
 
 			var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
@@ -69,6 +81,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 
 			_configurationHelper = new Mock<IConfigurationHelper>();
 			_ = _configurationHelper.Setup(x => x.GetConnectionStringBackup()).Returns(_databasePath);
+			_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(_mainDatabasePath);
 			builder.Services.AddSingleton(_configurationHelper.Object);
 
 			builder.Services.AddResponseCompression(options =>
@@ -105,6 +118,9 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 		{
 			_client.Dispose();
 			await _app.DisposeAsync();
+
+			// Release pooled SQLite connections so the temp files stay deletable on Windows.
+			SqliteConnection.ClearAllPools();
 
 			try
 			{
@@ -154,6 +170,11 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 				var count = await command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
 
 				Convert.ToInt64(count).Should().Be(1, "the snapshot must contain the seeded DatabaseContext schema");
+
+				command.CommandText = "SELECT COUNT(*) FROM Platforms WHERE Name = 'seed-marker-platform'";
+				count = await command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+
+				Convert.ToInt64(count).Should().Be(1, "the snapshot must contain the backup's seeded data row");
 			}
 			finally
 			{
@@ -177,10 +198,15 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 		}
 
 		[Fact]
-		public async Task DatabaseEndpoint_SnapshotFails_Returns500_WithoutLeakingPaths()
+		public async Task DatabaseEndpoint_NoCandidateDatabaseWithCoreData_Returns503_WithoutLeakingPaths()
 		{
-			var missingPath = Path.Combine(Path.GetTempPath(), $"apitest_missing_{Guid.NewGuid():N}.db");
-			_ = _configurationHelper.Setup(x => x.GetConnectionStringBackup()).Returns(missingPath);
+			// Both candidates missing: no candidate holds data → decline with 503 (the client treats any
+			// non-success status as a decline, falls back to row sync, and keeps its local database).
+			// Never serve (or 200 with) an empty file.
+			var missingBackup = Path.Combine(Path.GetTempPath(), $"apitest_missing_backup_{Guid.NewGuid():N}.db");
+			var missingMain = Path.Combine(Path.GetTempPath(), $"apitest_missing_main_{Guid.NewGuid():N}.db");
+			_ = _configurationHelper.Setup(x => x.GetConnectionStringBackup()).Returns(missingBackup);
+			_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(missingMain);
 			try
 			{
 				var request = new HttpRequestMessage(HttpMethod.Get, "/api/data/database");
@@ -188,7 +214,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 
 				var response = await _client.SendAsync(request, TestContext.Current.CancellationToken);
 
-				response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+				response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
 
 				var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 				body.Should().NotContain(Path.GetTempPath(), "error responses must not leak file paths");
@@ -196,6 +222,159 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.UnitTests.Controllers
 			finally
 			{
 				_ = _configurationHelper.Setup(x => x.GetConnectionStringBackup()).Returns(_databasePath);
+				_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(_mainDatabasePath);
+			}
+		}
+
+		[Fact]
+		public async Task DatabaseEndpoint_WhenBothCandidatesHaveData_ServesBackupFirst()
+		{
+			// Pins the documented precedence: the backup replica wins whenever it holds data, so healthy
+			// deployments keep serving the replica exactly as before this fallback existed.
+			var mainDataPath = Path.Combine(Path.GetTempPath(), $"apitest_main_prec_{Guid.NewGuid():N}.db");
+
+			// Second candidate WITH data (marker must NOT appear in the served snapshot).
+			using (var context = new DatabaseContext(new DbContextOptionsBuilder<DatabaseContext>()
+				.UseSqlite($"Data Source={mainDataPath}")
+				.Options))
+			{
+				await context.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+				context.Platforms.Add(new Platform("precedence-main-marker"));
+				await context.SaveChangesAsync(TestContext.Current.CancellationToken);
+			}
+
+			SqliteConnection.ClearAllPools();
+			_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(mainDataPath);
+			try
+			{
+				var request = new HttpRequestMessage(HttpMethod.Get, "/api/data/database");
+				request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+
+				var response = await _client.SendAsync(request, TestContext.Current.CancellationToken);
+
+				response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+				var databaseBytes = await DecompressAsync(await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
+				var snapshotPath = Path.Combine(Path.GetTempPath(), $"apitest_snapshot_{Guid.NewGuid():N}.db");
+				await File.WriteAllBytesAsync(snapshotPath, databaseBytes, TestContext.Current.CancellationToken);
+				try
+				{
+					await using var connection = new SqliteConnection($"Data Source={snapshotPath};Pooling=False");
+					await connection.OpenAsync(TestContext.Current.CancellationToken);
+
+					await using var command = connection.CreateCommand();
+					command.CommandText = "SELECT COUNT(*) FROM Platforms WHERE Name = 'seed-marker-platform'";
+					var backupCount = await command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+
+					Convert.ToInt64(backupCount).Should().Be(1, "the backup holds data, so it must be served even though the main database also has data");
+
+					command.CommandText = "SELECT COUNT(*) FROM Platforms WHERE Name = 'precedence-main-marker'";
+					var mainCount = await command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+
+					Convert.ToInt64(mainCount).Should().Be(0, "the main database must not be served while the backup holds data");
+				}
+				finally
+				{
+					File.Delete(snapshotPath);
+				}
+			}
+			finally
+			{
+				_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(_mainDatabasePath);
+				SqliteConnection.ClearAllPools();
+
+				try
+				{
+					File.Delete(mainDataPath);
+				}
+				catch
+				{
+					// Ignore — best-effort cleanup of the temp seed file.
+				}
+			}
+		}
+
+		[Fact]
+		public async Task DatabaseEndpoint_BackupEmptyButMainHasData_ServesMainDatabase()
+		{
+			// The live-bug scenario: the hourly CopyDatabaseTask left a schema-only (zero-row) backup
+			// file while the main database holds the real data → the endpoint must fall back to MAIN.
+			var emptyBackupPath = Path.Combine(Path.GetTempPath(), $"apitest_empty_backup_{Guid.NewGuid():N}.db");
+			var mainDataPath = Path.Combine(Path.GetTempPath(), $"apitest_main_data_{Guid.NewGuid():N}.db");
+
+			// Backup: schema only, zero rows — a perfectly "valid" SQLite file with no core data.
+			using (var context = new DatabaseContext(new DbContextOptionsBuilder<DatabaseContext>()
+				.UseSqlite($"Data Source={emptyBackupPath}")
+				.Options))
+			{
+				await context.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+			}
+
+			// Main: real data with a marker row that must show up in the served snapshot.
+			using (var context = new DatabaseContext(new DbContextOptionsBuilder<DatabaseContext>()
+				.UseSqlite($"Data Source={mainDataPath}")
+				.Options))
+			{
+				await context.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
+				context.Platforms.Add(new Platform("main-marker-platform"));
+				await context.SaveChangesAsync(TestContext.Current.CancellationToken);
+			}
+
+			SqliteConnection.ClearAllPools();
+			_ = _configurationHelper.Setup(x => x.GetConnectionStringBackup()).Returns(emptyBackupPath);
+			_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(mainDataPath);
+			try
+			{
+				var request = new HttpRequestMessage(HttpMethod.Get, "/api/data/database");
+				request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+
+				var response = await _client.SendAsync(request, TestContext.Current.CancellationToken);
+
+				response.StatusCode.Should().Be(HttpStatusCode.OK, "the main database holds data; the empty backup must not decline the transfer");
+				response.Content.Headers.ContentType?.MediaType.Should().Be("application/octet-stream");
+
+				var databaseBytes = await DecompressAsync(await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
+				databaseBytes.Length.Should().BeGreaterThan(SqliteMagicHeader.Length);
+				Encoding.UTF8.GetString(databaseBytes, 0, SqliteMagicHeader.Length).Should().Be(
+					SqliteMagicHeader, "the decompressed body must be a valid SQLite database file");
+
+				var snapshotPath = Path.Combine(Path.GetTempPath(), $"apitest_snapshot_{Guid.NewGuid():N}.db");
+				await File.WriteAllBytesAsync(snapshotPath, databaseBytes, TestContext.Current.CancellationToken);
+				try
+				{
+					await using var connection = new SqliteConnection($"Data Source={snapshotPath};Pooling=False");
+					await connection.OpenAsync(TestContext.Current.CancellationToken);
+
+					await using var command = connection.CreateCommand();
+					command.CommandText = "SELECT COUNT(*) FROM Platforms WHERE Name = 'main-marker-platform'";
+					var count = await command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+
+					Convert.ToInt64(count).Should().Be(1, "the snapshot must come from the main database (the backup was empty)");
+				}
+				finally
+				{
+					File.Delete(snapshotPath);
+				}
+			}
+			finally
+			{
+				_ = _configurationHelper.Setup(x => x.GetConnectionStringBackup()).Returns(_databasePath);
+				_ = _configurationHelper.Setup(x => x.GetConnectionString()).Returns(_mainDatabasePath);
+
+				// Release pooled connections so the per-test temp files stay deletable on Windows.
+				SqliteConnection.ClearAllPools();
+
+				foreach (var path in new[] { emptyBackupPath, mainDataPath })
+				{
+					try
+					{
+						File.Delete(path);
+					}
+					catch
+					{
+						// Ignore — best-effort cleanup of the temp seed files.
+					}
+				}
 			}
 		}
 

@@ -21,12 +21,22 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Controllers
 	///         GZipStream; setting Content-Encoding risks browser auto-decompression double-handling.
 	///   401 → unauthenticated (the shared DataApiAuth guard covers /api/data/* — see Program.cs).
 	///   500 → snapshot failed (never leaks file paths).
-	///   503 → transfer disabled via Features:DatabaseTransfer:Enabled=false (client falls back to row sync).
+	///   503 → transfer disabled via Features:DatabaseTransfer:Enabled=false, or NO candidate database
+	///         file contains data (the client treats ANY non-success status as a decline).
 	///
 	/// Consistency: the snapshot is produced with Microsoft.Data.Sqlite's online-backup API — a
 	/// consistent point-in-time copy of the database; the live file is NEVER copied while writes may
 	/// be in flight. The snapshot is streamed from a temp file to the response (never buffered whole in
 	/// memory — portfolios can be tens of MB) and deleted afterwards.
+	///
+	/// Source selection: the snapshot is taken from the first candidate file that exists AND holds at
+	/// least one row in any of the four core tables (Holdings, Accounts, Platforms, SymbolProfiles):
+	/// the backup replica (IConfigurationHelper.GetConnectionStringBackup) first, then the main
+	/// database (IConfigurationHelper.GetConnectionString). The backup file can be stale or empty in
+	/// real deployments (schema-only copy from the hourly CopyDatabaseTask that hasn't run yet, or a
+	/// reset volume) — serving it would let a data-less snapshot wipe clients' good local databases,
+	/// so the populated main file is served as a fallback (logged at Information: the anomaly ops needs
+	/// to see), and the request is declined with 503 when neither candidate holds data.
 	///
 	/// Bearer-token protected via the DataApiAuth guard in Program.cs (path prefix /api/data).
 	///
@@ -40,6 +50,11 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Controllers
 	public class DatabaseTransferController : ControllerBase
 	{
 		private const int BufferSize = 64 * 1024;
+
+		// Core tables probed by the server-side data check; kept in sync with the client-side guard
+		// (DatabaseTransferService.BackupHasCoreData) and LocalDataReadinessProbe so a snapshot that
+		// passes this check also passes the client's empty-snapshot guard and post-reload readiness probe.
+		private static readonly string[] CoreTableNames = ["Holdings", "Accounts", "Platforms", "SymbolProfiles"];
 
 		/// <summary>Configuration key that enables/disables the whole-database transfer endpoint. Defaults to enabled.</summary>
 		public const string EnabledFeatureKey = "Features:DatabaseTransfer:Enabled";
@@ -55,7 +70,7 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Controllers
 			_logger = logger;
 		}
 
-		/// <summary>Serves the whole SQLite database as a GZIP-compressed octet-stream download.</summary>
+		/// <summary>Serves the whole SQLite database (backup replica, falling back to the main file) as a GZIP-compressed octet-stream download.</summary>
 		[HttpGet("database")]
 		public async Task DownloadDatabase(CancellationToken cancellationToken)
 		{
@@ -70,15 +85,47 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Controllers
 				return;
 			}
 
-			var sourcePath = _configurationHelper.GetConnectionStringBackup();
+			// Source selection: the snapshot must come from a file that actually holds data — the client
+			// REPLACES its entire local mirror with whatever this response contains. Prefer the backup
+			// replica; in real deployments it can be stale or empty (schema-only copy from the hourly
+			// CopyDatabaseTask, or a reset volume), so fall back to the main database when the backup
+			// holds no rows. A schema-only SQLite file is perfectly "valid", so existence alone is not
+			// enough — probe the core tables for actual data.
+			var backupPath = _configurationHelper.GetConnectionStringBackup();
+			var mainPath = _configurationHelper.GetConnectionString();
 
-			// Missing database = snapshot failure → 500. Never serve an empty file: the client REPLACES
-			// its entire local mirror with whatever this response contains.
-			if (!IOFile.Exists(sourcePath))
+			string? sourcePath;
+			var fellBackToMain = false;
+
+			if (IOFile.Exists(backupPath) && await HasCoreDataAsync(backupPath, cancellationToken))
 			{
-				_logger.LogWarning("Database snapshot requested but the backup database file is missing.");
-				Response.StatusCode = StatusCodes.Status500InternalServerError;
+				sourcePath = backupPath;
+			}
+			else if (IOFile.Exists(mainPath) && await HasCoreDataAsync(mainPath, cancellationToken))
+			{
+				sourcePath = mainPath;
+				fellBackToMain = true;
+			}
+			else
+			{
+				sourcePath = null;
+			}
+
+			if (sourcePath is null)
+			{
+				// Neither candidate holds data. 503 decline: the WASM client treats ANY non-success
+				// status as a decline and keeps its local database (its own empty-snapshot guard in
+				// DatabaseTransferService.ValidateAndMigrateAsync protects populated local DBs).
+				_logger.LogWarning("Neither the backup nor the main database contains data; declining so clients keep their local data.");
+				Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
 				return;
+			}
+
+			if (fellBackToMain)
+			{
+				// Anomaly ops must see: the backup file is missing, unreadable, or empty (the hourly
+				// CopyDatabaseTask is broken or stale), but real data still exists in the main database.
+				_logger.LogInformation("Backup database is missing or has no data; serving the main database instead — the hourly CopyDatabaseTask may be stale or broken.");
 			}
 
 			var snapshotPath = Path.Combine(Path.GetTempPath(), $"ghostfolio_snapshot_{Guid.NewGuid():N}.db");
@@ -136,6 +183,60 @@ namespace GhostfolioSidekick.PortfolioViewer.ApiService.Controllers
 				{
 					_logger.LogWarning(ex, "Failed to delete the temporary database snapshot file.");
 				}
+			}
+		}
+
+		/// <summary>
+		/// Probes whether a database file holds at least one row in any core table. Unreadable, corrupt,
+		/// or not-yet-migrated files are treated as "no data" (warning logged) so the caller can move on
+		/// to the next candidate source.
+		/// </summary>
+		private async Task<bool> HasCoreDataAsync(string databasePath, CancellationToken cancellationToken)
+		{
+			try
+			{
+				// Pooling=False so the file handle is released immediately on dispose — same as
+				// CreateSnapshotAsync; the file must stay snapshotable/deletable afterwards.
+				var connectionString = $"Data Source={databasePath};Pooling=False";
+
+				await using var connection = new SqliteConnection(connectionString);
+				await connection.OpenAsync(cancellationToken);
+
+				foreach (var table in CoreTableNames)
+				{
+					await using var command = connection.CreateCommand();
+
+					// Bounded wait: the main database is written by the live app exactly in the degraded
+					// scenario where this probe runs; a SQLITE_BUSY retry storm (default 30s CommandTimeout)
+					// would only delay the fallback on the mobile-perf path.
+					command.CommandTimeout = 2;
+
+					// Table names cannot be parameterized and must never be interpolated into SQL
+					// (S2077): map each allowed name to a fixed literal query. Same pattern as the
+					// client-side DatabaseTransferService.BackupHasCoreData.
+					command.CommandText = table switch
+					{
+						"Holdings" => "SELECT 1 FROM [Holdings] LIMIT 1",
+						"Accounts" => "SELECT 1 FROM [Accounts] LIMIT 1",
+						"Platforms" => "SELECT 1 FROM [Platforms] LIMIT 1",
+						"SymbolProfiles" => "SELECT 1 FROM [SymbolProfiles] LIMIT 1",
+						_ => throw new InvalidOperationException($"Unknown core table '{table}'.")
+					};
+
+					if (await command.ExecuteScalarAsync(cancellationToken) is not null)
+					{
+						return true;
+					}
+				}
+
+				return false;
+			}
+			catch (Exception ex) when (ex is not OperationCanceledException)
+			{
+				// Unreadable, corrupt, or differently-shaped file: nothing to serve from it — treat as
+				// empty and let the caller try the next candidate source.
+				_logger.LogWarning(ex, "Could not inspect a candidate database file for the whole-database transfer; treating it as containing no data.");
+				return false;
 			}
 		}
 
