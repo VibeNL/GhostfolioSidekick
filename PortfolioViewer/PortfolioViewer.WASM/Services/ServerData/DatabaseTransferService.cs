@@ -115,7 +115,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 
 				try
 				{
-					await ValidateAndMigrateAsync(cancellationToken, backupPath);
+					await ValidateAndMigrateAsync(backupPath, cancellationToken);
 				}
 				catch (Exception ex)
 				{
@@ -159,7 +159,7 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 			}
 		}
 
-		private async Task ValidateAndMigrateAsync(CancellationToken cancellationToken, string backupPath)
+		private async Task ValidateAndMigrateAsync(string backupPath, CancellationToken cancellationToken)
 		{
 			// Schema safety: server and client share the Database project's migrations. An older snapshot
 			// gets its pending migrations applied client-side before it is accepted. The context is
@@ -216,7 +216,17 @@ namespace GhostfolioSidekick.PortfolioViewer.WASM.Services.ServerData
 				foreach (var table in CoreTableNames)
 				{
 					using var command = connection.CreateCommand();
-					command.CommandText = $"SELECT 1 FROM [{table}] LIMIT 1";
+
+					// Table names cannot be parameterized, and interpolating them is flagged as SQL
+					// injection — map each allowed table to a fixed literal query instead (no formatting).
+					command.CommandText = table switch
+					{
+						"Holdings" => "SELECT 1 FROM [Holdings] LIMIT 1",
+						"Accounts" => "SELECT 1 FROM [Accounts] LIMIT 1",
+						"Platforms" => "SELECT 1 FROM [Platforms] LIMIT 1",
+						"SymbolProfiles" => "SELECT 1 FROM [SymbolProfiles] LIMIT 1",
+						_ => throw new InvalidOperationException($"Unknown core table '{table}'.")
+					};
 					if (command.ExecuteScalar() is not null)
 					{
 						return true;
